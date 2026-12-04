@@ -9,8 +9,8 @@ import { hash } from "../src/core/bytes.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { decodeEvidence } from "../src/core/evidence-reader.ts";
 import { defaultPort, mcpConfig } from "../src/mcp/config.ts";
-import { readHttpJson, requestHttp } from "../src/node/http-client.ts";
-import { NodeVaultStore } from "../src/node/vault-store.ts";
+import { readHttpJson, requestHttp } from "../cli/http-client.mts";
+import { NodeVaultStore } from "../cli/vault-store.mts";
 import type CourseWikiPlugin from "../src/obsidian/main.ts";
 import { fixture, lab, lecture, original } from "./fixture.ts";
 
@@ -263,7 +263,7 @@ function fixtureApp(desktop = false) {
   const requests: string[] = [];
   const obsidian = {
     ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile,
-    Platform: { isDesktopApp: desktop, isWin: false },
+    Platform: { isDesktop: desktop, isDesktopApp: desktop, isWin: false },
     requestUrl: async ({ url, method, body, headers }: { url: string; method: string; body: string; headers: Record<string, string> }) => {
       assert.equal(url, "https://example.invalid/v1/chat/completions");
       assert.equal(method, "POST");
@@ -387,6 +387,7 @@ void test("desktop plugin serves the Vault API index and writes to the clipboard
   try {
     await plugin.onload();
     assert.ok(plugin.mcpUrl);
+    assert.deepEqual(app.imports.filter(id => id.startsWith("node:")), ["node:crypto", "node:http", "node:timers"]);
     assert.ok(!app.commands.some(command => command.startsWith("copy-")));
     const response = await requestHttp(new URL(plugin.mcpUrl), {
       method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" },

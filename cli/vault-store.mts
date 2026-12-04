@@ -1,6 +1,6 @@
 import type { Stats } from "node:fs";
-import { hasControlCharacters, safeParts, vaultPath, windowsSegment } from "../core/vault-path.ts";
-import type { VaultEntry, VaultStore } from "../core/vault-store.ts";
+import { hasControlCharacters, safeParts, vaultPath, windowsSegment } from "../src/core/vault-path.ts";
+import type { VaultEntry, VaultStore } from "../src/core/vault-store.ts";
 
 interface NodeStoreRuntime {
   crypto: typeof import("node:crypto");

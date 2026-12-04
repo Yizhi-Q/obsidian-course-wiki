@@ -17,19 +17,21 @@ const licenseBanner = `/*!\n${license}\n*/`;
 const pluginImports = new Set(["obsidian", "node:crypto", "node:http", "node:timers"]);
 await mkdir(dist, { recursive: true });
 const entries = [
-  { source: "obsidian/main.ts", output: "main.js", format: "cjs", platform: "browser", target: "es2020", external: ["obsidian", "node:*"] },
-  { source: "mcp/stdio.ts", output: "course-wiki-mcp.mjs", format: "esm", platform: "node", target: "node20", external: [] },
+  { source: "src/obsidian/main.ts", output: "main.js", format: "cjs", platform: "browser", target: "es2020", external: ["obsidian", "node:*"] },
+  { source: "cli/stdio.mts", output: "course-wiki-mcp.mjs", format: "esm", platform: "node", target: "node20", external: [] },
 ] as const;
 
 await Promise.all([
   ...entries.map(async entry => {
     const result = await build({
       absWorkingDir: project,
-      entryPoints: [fileURLToPath(new URL(`../src/${entry.source}`, import.meta.url))],
+      entryPoints: [fileURLToPath(new URL(`../${entry.source}`, import.meta.url))],
       outfile: fileURLToPath(new URL(entry.output, dist)),
       platform: entry.platform,
       target: entry.target,
       format: entry.format,
+      // Obsidian's renderer resolves built-ins through its CommonJS loader.
+      supported: entry.format === "cjs" ? { "dynamic-import": false } : undefined,
       bundle: true,
       banner: { js: entry.format === "esm"
         ? `${licenseBanner}\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);`
@@ -37,6 +39,9 @@ await Promise.all([
       external: [...entry.external],
       metafile: true,
     });
+    if (entry.format === "cjs" && Object.keys(result.metafile.inputs).some(path => path.startsWith("cli/"))) {
+      throw new Error("The Obsidian bundle must not include the standalone CLI");
+    }
     for (const output of Object.values(result.metafile.outputs)) {
       for (const reference of output.imports) {
         const allowed = entry.format === "cjs" ? pluginImports.has(reference.path) : isBuiltin(reference.path);

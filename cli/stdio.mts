@@ -1,10 +1,10 @@
-import { CourseWiki } from "../core/course-wiki.ts";
-import { hash } from "../core/bytes.ts";
-import { requestHttp, readHeader, readHttpJson } from "../node/http-client.ts";
-import { defaultConfigDir, readLocalSettings } from "../node/settings.ts";
-import { NodeVaultStore } from "../node/vault-store.ts";
-import { bridgeRoot, defaultPort, pathHeader, validPort } from "./config.ts";
-import { errorMessage, Protocol, rpcError } from "./protocol.ts";
+import { CourseWiki } from "../src/core/course-wiki.ts";
+import { hash } from "../src/core/bytes.ts";
+import { requestHttp, readHeader, readHttpJson } from "./http-client.mts";
+import { defaultConfigDir, readLocalSettings } from "./settings.mts";
+import { NodeVaultStore } from "./vault-store.mts";
+import { bridgeRoot, defaultPort, pathHeader, validPort } from "../src/mcp/config.ts";
+import { errorMessage, Protocol, rpcError } from "../src/mcp/protocol.ts";
 
 async function loadStdioRuntime() {
   try {

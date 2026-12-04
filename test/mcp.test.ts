@@ -1,21 +1,33 @@
 import assert from "node:assert/strict";
+import { timingSafeEqual } from "node:crypto";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
+import { setTimeout, clearTimeout } from "node:timers";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { NodeVaultStore } from "../src/node/vault-store.ts";
-import { readHttpJson, requestHttp } from "../src/node/http-client.ts";
+import { NodeVaultStore } from "../cli/vault-store.mts";
+import { readHttpJson, requestHttp } from "../cli/http-client.mts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { hash } from "../src/core/bytes.ts";
-import { HttpMcp } from "../src/mcp/http.ts";
+import { HttpMcp, type HttpRuntime } from "../src/mcp/http.ts";
 import { bridgeRoot, pathHeader } from "../src/mcp/config.ts";
 import { Protocol } from "../src/mcp/protocol.ts";
 import { fixture, lecture } from "./fixture.ts";
+
+const runtime: HttpRuntime = {
+  timingSafeEqual,
+  createServer,
+  scheduleTimeout(callback, delay) {
+    const timer = setTimeout(callback, delay);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
+};
 
 const stdioEntry = fileURLToPath(new URL("../dist/course-wiki-mcp.mjs", import.meta.url));
 const identity = { name: "course-wiki-interop-test", version: "1.0.0" };
@@ -74,7 +86,7 @@ void test("SDK Streamable HTTP end to end with authorization and write gating", 
   const store = new NodeVaultStore(data.root);
   const wiki = new CourseWiki(store);
   let writeEnabled = false;
-  const http = new HttpMcp(new Protocol(wiki, () => writeEnabled), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")));
+  const http = new HttpMcp(new Protocol(wiki, () => writeEnabled), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")), runtime);
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
   const url = new URL(http.url!);
@@ -110,7 +122,7 @@ void test("SDK Streamable HTTP end to end with authorization and write gating", 
     req.end();
   });
   assert.equal(rebinding, 403);
-  const second = new HttpMcp(new Protocol(wiki, () => false), "other");
+  const second = new HttpMcp(new Protocol(wiki, () => false), "other", runtime);
   await assert.rejects(second.start(Number(url.port)), /already in use/);
 });
 
@@ -128,7 +140,7 @@ void test("stdio discovers configured plugin port, uses plugin exclusions and re
   t.after(data.close);
   const store = new NodeVaultStore(data.root, "Plugin Vault Name");
   const wiki = new CourseWiki(store, ["ignore-*"]);
-  const http = new HttpMcp(new Protocol(wiki, () => false), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")));
+  const http = new HttpMcp(new Protocol(wiki, () => false), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")), runtime);
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
   await data.write("Custom Config/plugins/course-wiki/data.json", JSON.stringify({ port: Number(new URL(http.url!).port), exclusions: ["ignore-*", 123] }));

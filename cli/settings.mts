@@ -1,5 +1,5 @@
-import { decode } from "../core/bytes.ts";
-import type { VaultStore } from "../core/vault-store.ts";
+import { decode } from "../src/core/bytes.ts";
+import type { VaultStore } from "../src/core/vault-store.ts";
 
 export const defaultConfigDir = "." + "obsidian";
 

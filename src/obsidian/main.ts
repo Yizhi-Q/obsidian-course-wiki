@@ -9,6 +9,7 @@ import { errorMessage, Protocol } from "../mcp/protocol.ts";
 import { bridgeRoot, mcpConfig } from "../mcp/config.ts";
 import { defaults, WikiSettingTab, type WikiSettings } from "./settings.ts";
 import { requestChat } from "./chat-request.ts";
+import { loadHttpRuntime } from "./desktop-http.ts";
 import { ObsidianVaultStore } from "./vault-store.ts";
 import { Sidebar, sidebarType } from "./sidebar-view.ts";
 
@@ -157,9 +158,10 @@ export default class CourseWikiPlugin extends Plugin {
       this.server = undefined;
       if (this.settings.mcpEnabled) {
         const { HttpMcp } = await import("../mcp/http.ts");
+        const runtime = await loadHttpRuntime();
         if (this.disposed) return;
         const vaultHash = hash(bridgeRoot(root, Platform.isWin));
-        const successor = new HttpMcp(new Protocol(this.wiki, () => this.settings.allowMcpWrite), vaultHash);
+        const successor = new HttpMcp(new Protocol(this.wiki, () => this.settings.allowMcpWrite), vaultHash, runtime);
         this.server = successor;
         await successor.start(this.settings.port, this.settings.token);
         if (this.disposed) await successor.stop();
