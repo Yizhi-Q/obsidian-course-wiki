@@ -1,8 +1,8 @@
 import type { VaultStore } from "./vault-store.ts";
 import { EvidenceReader } from "./evidence-reader.ts";
 import { SearchEngine, type SearchInput } from "./search-engine.ts";
-import { scanChanges, stalePages, VaultScanner, type Course, type Note } from "./vault-scanner.ts";
-import { LinkIndex, WikiManager, type Citation, type NativeLinks } from "./wiki-manager.ts";
+import { scanChanges, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
+import { LinkIndex, WikiManager, type Citation, type NativeLinks, type WriteOptions } from "./wiki-manager.ts";
 
 export class CourseWiki {
   readonly scanner: VaultScanner;
@@ -12,15 +12,16 @@ export class CourseWiki {
   private courses = new Map<string, Course>();
   private notes = new Map<string, Note>();
   private stale = new Set<string>();
-  private links?: Promise<LinkIndex>;
+  private staleByCourse = new Map<string, string[]>();
+  private links?: LinkIndex;
   private lastScan = 0;
   private queue = Promise.resolve();
 
   private readonly native?: NativeLinks;
 
-  constructor(store: VaultStore, exclusions: string[] = [], native?: NativeLinks, configDir?: string) {
+  constructor(store: VaultStore, exclusions: string[] = [], native?: NativeLinks, configDir?: string, courseFolders: string[] = []) {
     this.native = native;
-    this.scanner = new VaultScanner(store, exclusions, configDir);
+    this.scanner = new VaultScanner(store, exclusions, configDir, courseFolders);
     this.engine = new SearchEngine(store.name);
     this.reader = new EvidenceReader(this.scanner, path => this.notes.get(path), path => this.stale.has(path));
     this.writer = new WikiManager(this.scanner);
@@ -38,15 +39,69 @@ export class CourseWiki {
     this.engine.update(notes);
     this.courses = new Map(courses.map(course => [course.course, course]));
     this.notes = new Map(notes.map(note => [note.path, note]));
-    this.stale = new Set(courses.flatMap(stalePages));
+    this.staleByCourse = new Map(courses.map(course => [course.course, stalePages(course)]));
+    this.stale = new Set([...this.staleByCourse.values()].flat());
     this.links = undefined;
     this.lastScan = Date.now();
   }
 
   refresh(force = true) {
     return this.enqueue(async () => {
-      if (force || Date.now() - this.lastScan > 1000) await this.scan();
+      if (!this.lastScan || force || (!this.native && Date.now() - this.lastScan > 1000)) await this.scan();
     });
+  }
+
+  private async update(changes: VaultChange[]) {
+    if (!this.lastScan) await this.scan();
+    const { courses, updated, deleted } = await this.scanner.update(changes);
+    for (const path of deleted) this.notes.delete(path);
+    for (const note of updated) this.notes.set(note.path, note);
+    this.engine.updatePaths(updated, deleted);
+    for (const [path, course] of courses) {
+      for (const previous of this.staleByCourse.get(path) ?? []) this.stale.delete(previous);
+      if (course) {
+        this.courses.set(path, course);
+        const stale = stalePages(course);
+        this.staleByCourse.set(path, stale);
+        for (const page of stale) this.stale.add(page);
+      } else {
+        this.courses.delete(path);
+        this.staleByCourse.delete(path);
+      }
+    }
+    const affected = new Set(courses.keys());
+    for (const course of await this.links?.update(updated, deleted, changes) ?? []) affected.add(course);
+    return affected;
+  }
+
+  refreshExternal() {
+    return this.refresh(!this.native);
+  }
+
+  refreshPaths(changes: VaultChange[]) {
+    return this.enqueue(() => this.update(changes));
+  }
+
+  refreshLinks(paths: string[]) {
+    const affected = new Set(this.links?.invalidate(paths) ?? []);
+    for (const path of paths) {
+      const course = this.activeCourse(path);
+      if (course) affected.add(course);
+    }
+    return affected;
+  }
+
+  courseIds() {
+    return this.orderedCourses().map(item => item.course);
+  }
+
+  activeCourse(path: string) {
+    const course = this.scanner.indexesMarkdown(path);
+    return course && this.courses.has(course) ? course : undefined;
+  }
+
+  private orderedCourses() {
+    return [...this.courses.values()].sort((a, b) => a.course.localeCompare(b.course));
   }
 
   findCourse(course: string) {
@@ -56,8 +111,9 @@ export class CourseWiki {
   }
 
   list() {
-    return [...this.courses.values()].map(course => ({
+    return this.orderedCourses().map(course => ({
       course: course.course,
+      display_name: course.display_name,
       notes: course.notes.length,
       markdown_bytes: course.notes.reduce((sum, note) => sum + note.bytes, 0),
       wiki_pages: course.notes.filter(note => note.role === "wiki").length,
@@ -69,7 +125,7 @@ export class CourseWiki {
   changes(course: string): ReturnType<typeof scanChanges>;
   changes(course?: undefined): ReturnType<typeof scanChanges>[];
   changes(course?: string) {
-    return course ? scanChanges(this.findCourse(course)) : [...this.courses.values()].map(scanChanges);
+    return course ? scanChanges(this.findCourse(course)) : this.orderedCourses().map(scanChanges);
   }
 
   search(input: SearchInput) {
@@ -77,32 +133,32 @@ export class CourseWiki {
   }
 
   private linkIndex() {
-    return this.links ??= new LinkIndex([...this.notes.values()], this.scanner, this.native).initialize();
+    return this.links ??= new LinkIndex([...this.notes.values()], this.scanner, this.native);
   }
 
   async related(path: string) {
-    return (await this.linkIndex()).related(path);
+    return this.linkIndex().related(path);
   }
 
   async verify(course: string) {
     const current = this.findCourse(course);
-    return (await this.linkIndex()).verify(current);
+    return this.linkIndex().verify(current);
   }
 
-  writePage(course: string, relativePath: string, content: string, citations?: (string | Citation)[]) {
+  writePage(course: string, relativePath: string, content: string, citations?: (string | Citation)[], expectedPageHash?: string | null, options?: WriteOptions) {
     return this.enqueue(async () => {
-      await this.scan();
-      const result = await this.writer.writeWikiPage(this.findCourse(course), relativePath, content, citations);
-      await this.scan();
+      if (!this.lastScan) await this.scan();
+      const result = await this.writer.writePage(this.findCourse(course), relativePath, content, citations, expectedPageHash, options);
+      await this.update([{ path: result.path }, { path: `${course}/Wiki/${stateName}` }]);
       return result;
     });
   }
 
   ensureCourseMapLink(course: string) {
     return this.enqueue(async () => {
-      await this.scan();
+      if (!this.lastScan) await this.scan();
       const result = await this.writer.ensureCourseMapLink(this.findCourse(course));
-      if (result.changed) await this.scan();
+      if (result.changed) await this.update([{ path: result.path }]);
       return result;
     });
   }

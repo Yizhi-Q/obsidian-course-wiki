@@ -1,3 +1,4 @@
+import { assertPageVersion, pageVersion } from "../src/core/page-version.ts";
 import type { Stats } from "node:fs";
 import { hasControlCharacters, safeParts, vaultPath, windowsSegment } from "../src/core/vault-path.ts";
 import type { VaultEntry, VaultStore } from "../src/core/vault-store.ts";
@@ -200,12 +201,23 @@ export class NodeVaultStore implements VaultStore {
       return staged;
     };
     return {
-      publish: async () => {
+      publish: async (expectedHash?: string | null) => {
         await this.checked(path, "file", false, true);
         if (!(await checkStage())) throw unsafe(path);
+        const target = nodePath.join(nodePath.dirname(temporary), name);
+        if (expectedHash !== undefined) assertPageVersion(path, pageVersion(await this.readFile(path)), expectedHash);
+        if (expectedHash === null) {
+          try {
+            await fsp.link(temporary, target);
+          } catch (error) {
+            if (exists(error)) assertPageVersion(path, "exists", null);
+            throw error;
+          }
+          return;
+        }
         // Node uses a replacement rename on Windows too. An open destination can
         // reject it, in which case the existing file must stay in place.
-        await fsp.rename(temporary, nodePath.join(nodePath.dirname(temporary), name));
+        await fsp.rename(temporary, target);
       },
       discard: async () => {
         if (await checkStage()) await fsp.unlink(temporary);
@@ -213,9 +225,10 @@ export class NodeVaultStore implements VaultStore {
     };
   }
 
-  async removeFile(path: string) {
+  async removeFile(path: string, expectedHash?: string) {
     const { fsp } = await requireNodeStoreRuntime();
     const checked = await this.checked(path, "file", false, true);
+    if (expectedHash !== undefined) assertPageVersion(path, pageVersion(await this.readFile(path)), expectedHash);
     if (checked) await fsp.unlink(checked.file);
   }
 }

@@ -4,7 +4,7 @@ export interface VaultEntry {
 }
 
 export interface StagedWrite {
-  publish(): Promise<void>;
+  publish(expectedHash?: string | null): Promise<void>;
   discard(): Promise<void>;
 }
 
@@ -17,5 +17,5 @@ export interface VaultStore {
   ensureDirectory(path: string): Promise<void>;
   lock(directory: string): Promise<() => Promise<void>>;
   stage(path: string, content: Uint8Array): Promise<StagedWrite>;
-  removeFile(path: string): Promise<void>;
+  removeFile(path: string, expectedHash?: string): Promise<void>;
 }

@@ -1,4 +1,5 @@
-import { Notice, PluginSettingTab, Setting, type App, type SettingDefinitionEmpty, type SettingDefinitionGroup, type SettingDefinitionRender } from "obsidian";
+import { Notice, PluginSettingTab, Setting, TFolder, type App, type SettingDefinitionEmpty, type SettingDefinitionGroup, type SettingDefinitionRender } from "obsidian";
+import { courseDisplayName, normalizeCourseFolders, VaultScanner } from "../core/vault-scanner.ts";
 import type { LlmSettings } from "../core/llm-compiler.ts";
 import { defaultNodeCommand, defaultPort, validPort, type McpConfigSettings } from "../mcp/config.ts";
 import type CourseWikiPlugin from "./main.ts";
@@ -7,6 +8,7 @@ export interface WikiSettings extends McpConfigSettings {
   mcpEnabled: boolean;
   allowMcpWrite: boolean;
   exclusions: string[];
+  courseFolders: string[];
   llm: LlmSettings;
 }
 
@@ -18,6 +20,7 @@ export const defaults: WikiSettings = {
   token: "",
   allowMcpWrite: false,
   exclusions: [],
+  courseFolders: [],
   nodeCommand: defaultNodeCommand,
   stdioEntry: "",
   llm: { baseUrl: "", apiKey: "", model: "" },
@@ -119,6 +122,51 @@ export class WikiSettingTab extends PluginSettingTab {
       {
         type: "group", heading: "Indexing",
         items: [{
+          name: "Course folders",
+          desc: "Enter one Vault-relative folder per line. Apply an empty list to discover courses from top-level folders.",
+          render(row) {
+            const preview = row.descEl.createDiv();
+            let input = settings.courseFolders.join("\n");
+            let folders: string[] | undefined;
+            const renderPreview = () => {
+              preview.empty();
+              folders = undefined;
+              try {
+                const next = normalizeCourseFolders(input.split("\n").map(line => line.trim()).filter(Boolean));
+                const vault = owner.app.vault;
+                const scanner = new VaultScanner(owner.wiki.scanner.store, settings.exclusions, vault.configDir, next);
+                if (!next.length) preview.createDiv({ text: "Automatic top-level discovery" });
+                const counts = new Map<string, number>();
+                for (const file of vault.getMarkdownFiles()) {
+                  const course = scanner.indexesMarkdown(file.path);
+                  if (course) counts.set(course, (counts.get(course) ?? 0) + 1);
+                }
+                for (const folder of next) {
+                  if (!(vault.getAbstractFileByPath(folder) instanceof TFolder) || scanner.courseFor(folder + "/note.md") !== folder) {
+                    throw new Error(`Course folder unavailable: ${folder}`);
+                  }
+                  preview.createDiv({ text: `${courseDisplayName(folder)} · ${folder} · ${counts.get(folder) ?? 0} notes · ${folder}/Wiki/` });
+                }
+                folders = next;
+              } catch (error) {
+                preview.createDiv({ text: error instanceof Error ? error.message : String(error) });
+              }
+            };
+            row.addTextArea(text => {
+              text.inputEl.setAttribute("aria-label", "Vault-relative course folders");
+              text.setPlaceholder("Courses/CS101").setValue(input).onChange(value => {
+                input = value;
+                renderPreview();
+              });
+            });
+            row.addButton(button => button.setButtonText("Apply course folders").onClick(async () => {
+              if (!folders) return;
+              settings.courseFolders = folders;
+              await owner.applySettings("index");
+            }));
+            renderPreview();
+          },
+        }, {
           name: "Additional excluded directories",
           desc: "Enter directory names or * globs separated by commas or newlines.",
           render(row) {

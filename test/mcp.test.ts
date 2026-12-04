@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import { setTimeout, clearTimeout } from "node:timers";
+import { Ajv } from "ajv";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -191,4 +192,59 @@ void test("stdio falls back when bridge discovery redirects and the Node transpo
   const json = readHttpJson(response);
   controller.abort();
   await assert.rejects(json, /aborted/i);
+});
+
+void test("tools/list advertises interoperable write schemas and writes reject stale citation and page hashes", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const { client, transport } = startStdio(t, data.root, ["--standalone", "--allow-write"]);
+  await client.connect(transport);
+  const tool = (await client.listTools()).tools.find(item => item.name === "wiki_write_page");
+  assert.ok(tool);
+  const validate = new Ajv().compile(tool.inputSchema);
+  const original = await readFile(join(data.root, lecture), "utf8");
+  const citation = { path: lecture, content_hash: hash(original) };
+  const args = { course: "DEMO101", relative_path: "Contract.md", content: "# Contract", expected_page_hash: null };
+  assert.ok(validate({ ...args, cited_sources: [lecture] }));
+  assert.ok(validate({ ...args, cited_sources: [citation] }));
+  assert.ok(validate({ ...args, expected_page_hash: "" }));
+  assert.ok(validate({ ...args, expected_page_hash: hash("page") }));
+  assert.equal(validate({ ...args, cited_sources: [10] }), false);
+  assert.equal(validate({ ...args, cited_sources: [{ path: lecture, content_hash: 10 }] }), false);
+  assert.equal(validate({ ...args, expected_page_hash: [] }), false);
+
+  await data.write(lecture, original + "\nChanged after evidence was read.");
+  const write = (fields: Record<string, unknown>) => client.callTool({ name: "wiki_write_page", arguments: { ...args, ...fields } });
+  const stale = await write({ cited_sources: [citation] });
+  assert.equal(stale.isError, true);
+  assert.match(JSON.stringify(stale.content), /Citation changed/);
+  const created = await write({ cited_sources: [lecture] });
+  assert.equal(created.isError, undefined);
+  const page = "DEMO101/Wiki/Contract.md";
+  await data.write(page, "# Manual note after client read");
+  const conflict = await write({ expected_page_hash: hash(args.content), content: "# Overwrite" });
+  assert.equal(conflict.isError, true);
+  assert.match(JSON.stringify(conflict.content), /Wiki page conflict/);
+  assert.equal(await readFile(join(data.root, page), "utf8"), "# Manual note after client read");
+});
+
+void test("headless stdio reads configured course folders and repeatable overrides", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  await data.write("Courses/CS101/Lecture.md", "# Nested Algebra");
+  await data.write("Courses/CS102/Wiki/Concept.md", "# Nested Geometry");
+  await data.write("Courses/Parent.md", "# Parent note");
+  await data.write("2025/CS101/Lecture.md", "# Earlier term");
+  await data.write("2026/CS101/Lecture.md", "# Later term");
+  await data.write("Custom Config/plugins/course-wiki/data.json", '{"courseFolders":["Courses/CS101","Courses/CS102"]}');
+  const configured = startStdio(t, data.root, ["--config-dir", "Custom Config", "--standalone"]);
+  await configured.client.connect(configured.transport);
+  const list = async (client: Client) => ((await client.callTool({ name: "wiki_list_courses" })).structuredContent as
+    { items: { course: string }[] }).items.map(item => item.course);
+  assert.deepEqual(await list(configured.client), ["Courses/CS101", "Courses/CS102"]);
+  const search = await configured.client.callTool({ name: "wiki_search", arguments: { course: "Courses/CS102", role: "wiki", query: "Geometry" } });
+  assert.ok((search.structuredContent as { items: { path: string }[] }).items.some(item => item.path === "Courses/CS102/Wiki/Concept.md"));
+  const override = startStdio(t, data.root, ["--config-dir", "Custom Config", "--course", "2025/CS101", "--course", "2026/CS101"]);
+  await override.client.connect(override.transport);
+  assert.deepEqual(await list(override.client), ["2025/CS101", "2026/CS101"]);
 });

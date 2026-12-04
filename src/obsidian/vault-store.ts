@@ -1,4 +1,6 @@
 import { TFile, type DataAdapter, type FileManager, type Vault } from "obsidian";
+import { decode, hash } from "../core/bytes.ts";
+import { assertPageVersion, pageVersion } from "../core/page-version.ts";
 import { dirname, relativePath, safeParts } from "../core/vault-path.ts";
 import type { VaultEntry, VaultStore } from "../core/vault-store.ts";
 
@@ -100,13 +102,18 @@ export class ObsidianVaultStore implements VaultStore {
     const bytes = Uint8Array.from(content).buffer;
     if (/\.md$/i.test(path)) {
       return {
-        publish: async () => {
+        publish: async (expectedHash?: string | null) => {
           const existing = await this.checkedFile(path);
           if (existing) {
             const file = this.vault.getAbstractFileByPath(path);
             if (!(file instanceof TFile)) throw new Error(`Vault file is not ready: ${path}`);
-            await this.vault.modifyBinary(file, bytes);
+            if (expectedHash === undefined) await this.vault.modifyBinary(file, bytes);
+            else await this.vault.process(file, current => {
+              assertPageVersion(path, hash(current), expectedHash);
+              return decode(content);
+            });
           } else {
+            if (expectedHash !== undefined) assertPageVersion(path, null, expectedHash);
             await this.vault.createBinary(path, bytes);
           }
         },
@@ -119,8 +126,9 @@ export class ObsidianVaultStore implements VaultStore {
     const temporary = temporaryName(path);
     await this.adapter.writeBinary(temporary, bytes);
     return {
-      publish: async () => {
+      publish: async (expectedHash?: string | null) => {
         const existing = await this.checkedFile(path);
+        if (expectedHash !== undefined) assertPageVersion(path, pageVersion(await this.readFile(path)), expectedHash);
         const backup = existing ? temporaryName(path) : undefined;
         if (backup) await this.adapter.rename(path, backup);
         try {
@@ -137,8 +145,9 @@ export class ObsidianVaultStore implements VaultStore {
     };
   }
 
-  async removeFile(path: string) {
+  async removeFile(path: string, expectedHash?: string) {
     path = relativePath(path);
+    if (expectedHash !== undefined) assertPageVersion(path, pageVersion(await this.readFile(path)), expectedHash);
     if (!(await this.checkedFile(path))) return;
     const file = this.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) throw new Error(`Vault file is not ready: ${path}`);

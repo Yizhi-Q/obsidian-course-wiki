@@ -45,8 +45,8 @@ async function vaultSnapshot(root: string, deploying = false) {
 
 async function accept(root: string, usingFixture: boolean) {
   const store = new NodeVaultStore(root);
-  const { exclusions } = await readLocalSettings(store, defaultConfigDir);
-  const wiki = new CourseWiki(store, exclusions, undefined, defaultConfigDir);
+  const { exclusions, courseFolders } = await readLocalSettings(store, defaultConfigDir);
+  const wiki = new CourseWiki(store, exclusions, undefined, defaultConfigDir, courseFolders);
   await wiki.refresh();
   const courses = wiki.list().map(({ course, notes }) => ({ course, notes }));
   await wiki.refresh();

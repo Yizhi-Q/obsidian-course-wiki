@@ -1,8 +1,14 @@
+import { assertPageVersion, pageVersion } from "./page-version.ts";
 import { decode, encode, hash } from "./bytes.ts";
 import { normalize, normalizeWikiLinkPaths, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
 import { basename, relativeLink, relativePath, safeParts, vaultPath, windowsSegment } from "./vault-path.ts";
-import { indexTitle, isSource, removedSourceMarker, stalePages, stateName, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
+import { indexTitle, isSource, removedSourceMarker, pageChanges, stalePages, stateName, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
 import type { StagedWrite } from "./vault-store.ts";
+
+export interface WriteOptions {
+  preserveContent?: boolean;
+  managedHash?: string;
+}
 
 export interface Citation {
   path: string;
@@ -27,19 +33,19 @@ export class WikiManager {
     this.scanner = scanner;
   }
 
-  async writeWikiPage(course: Course, relativePath: string, content: string, citedSources?: (string | Citation)[]) {
+  async writePage(course: Course, relativePath: string, content: string, citedSources?: (string | Citation)[], expectedPageHash?: string | null, options?: WriteOptions) {
     relativePath = safeParts(relativePath).join("/");
     const parts = relativePath.split("/");
     if (parts.some(part => part.startsWith(".") || part !== part.trim() || !windowsSegment(part)) || !/\.md$/i.test(relativePath)) {
       throw new Error("Wiki writes require a visible Markdown path relative to Wiki/");
     }
-    if (safeParts(course.course).length !== 1) throw new Error("Invalid course");
     if (typeof content !== "string" || content.length > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
-    const bytes = encode(normalizeWikiLinkPaths(content));
+    const bytes = encode(options?.preserveContent ? content : normalizeWikiLinkPaths(content));
     if (bytes.byteLength > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
     const store = this.scanner.store;
     const wiki = `${course.course}/Wiki`;
     const path = `${wiki}/${relativePath}`;
+    if (this.scanner.courseFor(path) !== course.course) throw new Error("Wiki path is outside this course");
     const parent = path.slice(0, path.lastIndexOf("/"));
     const statePath = `${wiki}/${stateName}`;
     await store.ensureDirectory(wiki);
@@ -48,8 +54,10 @@ export class WikiManager {
     try {
       if (parent !== wiki) await store.ensureDirectory(parent);
       const previous = await this.scanner.readFile(path);
-      const state = await this.scanner.readState(course.course);
+      const previousHash = pageVersion(previous);
+      if (expectedPageHash !== undefined) assertPageVersion(path, previousHash, expectedPageHash || null);
       const previousState = await this.scanner.readFile(statePath);
+      const state = this.scanner.parseState(course.course, previousState);
       const sources = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
       const dependencies = new Map<string, string>(citedSources === undefined ? Object.entries(state.pages[path]?.sources ?? {}) : []);
       for (const citation of citedSources ?? []) {
@@ -64,7 +72,8 @@ export class WikiManager {
       }
       if (citedSources !== undefined) state.sources = { ...state.sources, ...Object.fromEntries(dependencies) };
       const content_hash = hash(bytes);
-      state.pages[path] = { hash: content_hash, sources: Object.fromEntries(dependencies) };
+      const managed_hash = options?.managedHash ?? state.pages[path]?.managed_hash;
+      state.pages[path] = { hash: content_hash, sources: Object.fromEntries(dependencies), ...(managed_hash ? { managed_hash } : {}) };
       if (relativePath === "Coverage.md") {
         for (const stored of Object.keys(state.pages)) {
           if (stored !== path && stored.startsWith(course.course + "/Wiki/") && !(await this.scanner.existingFile(stored))) delete state.pages[stored];
@@ -76,21 +85,30 @@ export class WikiManager {
       }
       const result = { path, content_hash, cited_sources: [...dependencies.keys()] };
       const serialized = JSON.stringify(state, null, 2) + "\n";
-      if (previous && hash(previous) === content_hash && previousState && decode(previousState) === serialized) return result;
+      if (previousHash === content_hash && previousState && decode(previousState) === serialized) {
+        assertPageVersion(path, pageVersion(await this.scanner.readFile(path)), previousHash);
+        return result;
+      }
       const pageTemp = await store.stage(path, bytes);
       staged.push(pageTemp);
       const stateTemp = await store.stage(statePath, encode(serialized));
       staged.push(stateTemp);
-      await pageTemp.publish();
+      for (const [source, expected] of citedSources === undefined ? [] : dependencies) {
+        if (pageVersion(await this.scanner.readFile(source)) !== expected) throw new Error(`Citation changed. Re-read source: ${source}`);
+      }
+      assertPageVersion(path, pageVersion(await this.scanner.readFile(path)), previousHash);
+      await pageTemp.publish(previousHash);
       try {
-        await stateTemp.publish();
+        await stateTemp.publish(pageVersion(previousState));
       } catch (error) {
+        // Leave concurrent manual edits intact even when the state write fails.
+        assertPageVersion(path, pageVersion(await this.scanner.readFile(path)), content_hash);
         if (previous) {
           const restore = await store.stage(path, previous);
           staged.push(restore);
-          await restore.publish();
+          await restore.publish(content_hash);
         } else {
-          await store.removeFile(path);
+          await store.removeFile(path, content_hash);
         }
         throw error;
       }
@@ -105,7 +123,7 @@ export class WikiManager {
   }
 
   async ensureCourseMapLink(course: Course) {
-    const mapNames = [indexTitle(course.course).replace(" Wiki Index", " Course Map") + ".md", `00 - ${course.course} Course Map.md`];
+    const mapNames = [indexTitle(course.course).replace(" Wiki Index", " Course Map") + ".md", `00 - ${basename(course.course)} Course Map.md`];
     const map = course.notes.find(note => mapNames.some(name => note.path === `${course.course}/${name}`));
     if (!map) throw new Error("Existing Course Map not found");
     const title = indexTitle(course.course);
@@ -122,7 +140,7 @@ export class WikiManager {
     try {
       const current = await this.scanner.readFile(map.path);
       if (!current || hash(current) !== hash(buffer)) throw new Error("Course Map changed. Retry explicitly.");
-      await temp.publish();
+      await temp.publish(hash(buffer));
     } finally {
       await temp.discard();
     }
@@ -133,8 +151,9 @@ export class WikiManager {
 export class LinkIndex {
   private readonly paths = new Map<string, Note>();
   private readonly names = new Map<string, Note[]>();
-  private readonly linked = new Map<string, ResolvedLink[]>();
-  private readonly inbound = new Map<string, ResolvedLink[]>();
+  private readonly linked = new Map<string, Promise<ResolvedLink[]>>();
+  private readonly watched = new Map<string, Set<string>>();
+  private readonly keys = new Map<string, Set<string>>();
 
   private readonly scanner: VaultScanner;
   private readonly native?: NativeLinks;
@@ -143,13 +162,91 @@ export class LinkIndex {
   constructor(notes: Note[], scanner: VaultScanner, native?: NativeLinks) {
     this.scanner = scanner;
     this.native = native;
-    for (const note of notes) {
-      this.paths.set(normalize(note.path), note);
-      const name = normalize(basename(note.path).replace(/\.md$/i, ""));
-      const entries = this.names.get(name) ?? [];
-      entries.push(note);
-      this.names.set(name, entries);
+    for (const note of notes) this.add(note);
+  }
+
+  private name(path: string) {
+    return normalize(basename(path).replace(/\.md$/i, ""));
+  }
+
+  private add(note: Note) {
+    this.paths.set(normalize(note.path), note);
+    const name = this.name(note.path);
+    const entries = this.names.get(name) ?? [];
+    entries.push(note);
+    entries.sort((a, b) => a.path.localeCompare(b.path));
+    this.names.set(name, entries);
+  }
+
+  private forget(path: string) {
+    this.linked.delete(path);
+    for (const key of this.keys.get(path) ?? []) {
+      const watchers = this.watched.get(key);
+      watchers?.delete(path);
+      if (!watchers?.size) this.watched.delete(key);
     }
+    this.keys.delete(path);
+  }
+
+  invalidate(paths: string[]) {
+    const invalid = new Set(paths);
+    for (const path of paths) {
+      for (const watcher of this.watched.get(this.name(path)) ?? []) invalid.add(watcher);
+    }
+    const affected = new Set<string>();
+    for (const path of invalid) {
+      this.forget(path);
+      const course = this.paths.get(normalize(path))?.course;
+      if (course) affected.add(course);
+    }
+    return affected;
+  }
+
+  update(notes: Note[], deleted: string[], changes: VaultChange[]) {
+    const paths = [...deleted, ...notes.map(note => note.path)];
+    const affected = this.invalidate([...paths, ...changes.filter(change => !change.subtree).map(change => change.path)]);
+    for (const path of paths) {
+      const normalized = normalize(path);
+      this.paths.delete(normalized);
+      const name = this.name(path);
+      const entries = this.names.get(name)?.filter(note => note.path !== path);
+      if (entries?.length) this.names.set(name, entries);
+      else this.names.delete(name);
+    }
+    for (const note of notes) this.add(note);
+    if (this.available) {
+      const previous = this.available;
+      this.available = previous.then(async index => {
+        const changed: string[] = [];
+        for (const { path, subtree, removed } of changes) {
+          if (subtree) {
+            for (const [key, files] of index) {
+              const remaining = files.filter(file => !within(file, path));
+              changed.push(...files.filter(file => within(file, path)));
+              if (remaining.length) index.set(key, remaining);
+              else index.delete(key);
+            }
+            if (!removed) {
+              for (const file of await this.scanner.linkablePaths(path)) {
+                const key = this.name(file);
+                index.set(key, [...index.get(key) ?? [], file].sort());
+                changed.push(file);
+              }
+            }
+          } else if (!basename(path).startsWith(".")) {
+            const key = this.name(path);
+            const files = (index.get(key) ?? []).filter(file => file !== path);
+            if (!removed) files.push(path);
+            if (files.length) index.set(key, files.sort());
+            else index.delete(key);
+          }
+        }
+        for (const course of this.invalidate(changed)) affected.add(course);
+        return index;
+      });
+      return this.available.then(() => affected);
+    }
+    return Promise.resolve(affected);
   }
 
   private async resolve(link: WikiLink, source: Note): Promise<ResolvedLink> {
@@ -211,37 +308,50 @@ export class LinkIndex {
     return { ...link, target: vaultPath(rawTarget), source: source.path, path: path ?? null, broken };
   }
 
-  async initialize() {
-    for (const note of this.paths.values()) {
-      const key = (link: WikiLink) => JSON.stringify([link.line, link.embed, link.target, link.heading, link.block]);
-      const merged = new Map((this.native?.outgoing(note.path) ?? []).map(link => [key(link), link]));
-      for (const link of note.parsed.links) merged.set(key(link), link);
-      const outgoing = await Promise.all([...merged.values()].map(link => this.resolve(link, note)));
-      this.linked.set(note.path, outgoing);
-      for (const link of outgoing) {
-        if (!link.path || link.broken) continue;
-        const existing = this.inbound.get(link.path) ?? [];
-        existing.push(link);
-        this.inbound.set(link.path, existing);
+  private outgoing(note: Note) {
+    const previous = this.linked.get(note.path);
+    if (previous) return previous;
+    const key = (link: WikiLink) => JSON.stringify([link.line, link.embed, link.target, link.heading, link.block]);
+    const merged = new Map((this.native?.outgoing(note.path) ?? []).map(link => [key(link), link]));
+    for (const link of note.parsed.links) merged.set(key(link), link);
+    const outgoing = Promise.all([...merged.values()].map(link => this.resolve(link, note))).then(links => {
+      if (this.linked.get(note.path) !== outgoing) return links;
+      const keys = new Set(links.flatMap(link => [link.target, link.path ?? ""].filter(Boolean).map(path => this.name(path))));
+      this.keys.set(note.path, keys);
+      for (const key of keys) {
+        const paths = this.watched.get(key) ?? new Set();
+        paths.add(note.path);
+        this.watched.set(key, paths);
       }
-    }
-    return this;
+      return links;
+    });
+    this.linked.set(note.path, outgoing);
+    void outgoing.catch(() => {
+      if (this.linked.get(note.path) === outgoing) this.forget(note.path);
+    });
+    return outgoing;
   }
 
-  related(path: string) {
+  async related(path: string) {
     path = relativePath(path);
-    if (!this.linked.has(path)) throw new Error("Indexed note not found");
-    const outgoing = this.linked.get(path)!;
+    const note = this.paths.get(normalize(path));
+    if (note?.path !== path) throw new Error("Indexed note not found");
+    const outgoing = await this.outgoing(note);
+    const backlinks: ResolvedLink[] = [];
+    for (const candidate of this.paths.values()) {
+      backlinks.push(...(await this.outgoing(candidate)).filter(link => link.path === path && !link.broken));
+    }
     return {
       path,
       outgoing: outgoing.filter(link => !link.embed),
-      backlinks: this.inbound.get(path) ?? [],
+      backlinks,
       embeds: outgoing.filter(link => link.embed),
     };
   }
 
-  verify(course: Course) {
+  async verify(course: Course) {
     const wiki = course.notes.filter(note => note.role === "wiki");
+    const outgoing = new Map(await Promise.all(wiki.map(async note => [note.path, await this.outgoing(note)] as const)));
     const prefix = `${course.course}/Wiki/`;
     const index = wiki.find(note => note.path === `${prefix}${indexTitle(course.course)}.md`);
     const reachable = new Set<string>();
@@ -250,31 +360,34 @@ export class LinkIndex {
       const path = pending.pop()!;
       if (reachable.has(path)) continue;
       reachable.add(path);
-      for (const link of this.linked.get(path) ?? []) {
+      for (const link of outgoing.get(path) ?? []) {
         if (!link.broken && link.path?.startsWith(prefix) && !reachable.has(link.path)) pending.push(link.path);
       }
     }
     const concepts = wiki.filter(note => note !== index && note.path !== `${prefix}Coverage.md` && !note.parsed.lines.includes(removedSourceMarker));
     const covered = new Set<string>();
     for (const note of concepts) {
-      for (const link of this.linked.get(note.path) ?? []) {
+      for (const link of outgoing.get(note.path) ?? []) {
         if (link.path && !link.broken) covered.add(link.path);
       }
       for (const [path, value] of Object.entries(course.state.pages[note.path]?.sources ?? {})) {
         if (this.paths.get(normalize(path))?.content_hash === value) covered.add(path);
       }
     }
+    const changes = pageChanges(course);
     return {
       course: course.course,
+      display_name: course.display_name,
       notes: course.notes.length,
       wiki_pages: wiki.length,
       concept_pages: concepts.length,
       index_path: index?.path ?? null,
-      broken_links: wiki.flatMap(note => (this.linked.get(note.path) ?? []).filter(link => link.broken)),
+      broken_links: wiki.flatMap(note => (outgoing.get(note.path) ?? []).filter(link => link.broken)),
       orphan_pages: concepts.filter(note => !reachable.has(note.path)).map(note => note.path),
       uncovered_lectures: course.notes.filter(note => note.role === "lecture" && !covered.has(note.path)).map(note => note.path),
       uncovered_sources: course.notes.filter(note => isSource(note) && !covered.has(note.path)).map(note => note.path),
-      stale_pages: stalePages(course),
+      ...changes,
+      stale_pages: stalePages(course, changes),
       ...(course.state_error ? { state_error: course.state_error } : {}),
     };
   }

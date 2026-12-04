@@ -1,6 +1,6 @@
 {
   "name": "obsidian-course-wiki",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Yizhi-Q",
@@ -27,6 +27,7 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^20.19.43",
+    "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "eslint-plugin-obsidianmd": "^0.6.0",

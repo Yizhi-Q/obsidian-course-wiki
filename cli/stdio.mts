@@ -61,10 +61,10 @@ async function run() {
   const { values } = runtime.util.parseArgs({ options: {
     vault: { type: "string" }, port: { type: "string" }, "standalone": { type: "boolean" },
     "config-dir": { type: "string" }, "allow-write": { type: "boolean" },
-    exclude: { type: "string", multiple: true }, help: { type: "boolean" },
+    exclude: { type: "string", multiple: true }, course: { type: "string", multiple: true }, help: { type: "boolean" },
   } });
   if (values.help) {
-    process.stderr.write("Usage: node course-wiki-mcp.mjs --vault <path> [--config-dir <vault-relative directory>] [--port <port>] [--standalone] [--allow-write] [--exclude <directory glob>]\n");
+    process.stderr.write("Usage: node course-wiki-mcp.mjs --vault <path> [--config-dir <vault-relative directory>] [--port <port>] [--standalone] [--allow-write] [--exclude <directory glob>] [--course <vault-relative folder>]...\n");
     return;
   }
   if (!values.vault) throw new Error("--vault is required");
@@ -77,9 +77,9 @@ async function run() {
   // Obsidian exposes the adapter path. Accept that spelling and the canonical
   // path so the bridge still supports a vault passed through a symlink.
   const vaultHashes = new Set([root, runtime.path.resolve(values.vault)].map(path => hash(bridgeRoot(path, process.platform === "win32"))));
-  const bridge = values.standalone ? null : await detectBridge(port, vaultHashes, process.env.COURSE_WIKI_TOKEN ?? "");
+  const bridge = (values.standalone || values.course) ? null : await detectBridge(port, vaultHashes, process.env.COURSE_WIKI_TOKEN ?? "");
   const exclusions = values.exclude ?? settings.exclusions;
-  const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions, undefined, configDir), () => Boolean(values["allow-write"]));
+  const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions, undefined, configDir, values.course ?? settings.courseFolders), () => Boolean(values["allow-write"]));
   const handle = bridge ?? ((message: unknown) => protocol!.handle(message));
   const input = runtime.readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   for await (const line of input) {

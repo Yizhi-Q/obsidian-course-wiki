@@ -78,9 +78,15 @@ export class SearchEngine {
   }
 
   update(notes: Note[]) {
-    const current = new Map(notes.map(note => [note.path, note]));
-    for (const [path, previous] of this.entries) {
-      if (current.get(path)?.content_hash === previous.note.content_hash) continue;
+    const current = new Set(notes.map(note => note.path));
+    this.updatePaths(notes, [...this.entries.keys()].filter(path => !current.has(path)));
+  }
+
+  updatePaths(notes: Note[], removed: string[]) {
+    const changed = notes.filter(note => this.entries.get(note.path)?.note !== note);
+    for (const path of [...removed, ...changed.map(note => note.path)]) {
+      const previous = this.entries.get(path);
+      if (!previous) continue;
       for (const entry of previous.items) {
         for (const term of entry.terms) {
           const posting = this.postings.get(term)!;
@@ -92,8 +98,7 @@ export class SearchEngine {
       }
       this.entries.delete(path);
     }
-    for (const note of notes) {
-      if (this.entries.has(note.path)) continue;
+    for (const note of changed) {
       const items: Entry[] = [];
       const add = (text: string, line_start: number, line_end: number, field?: string, table_index?: number, synthetic = false) => {
         const normalized = normalize(text);

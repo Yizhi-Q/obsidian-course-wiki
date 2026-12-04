@@ -117,6 +117,10 @@ class TFile {
   constructor(readonly path: string) {}
 }
 
+class TFolder {
+  constructor(readonly path: string) {}
+}
+
 class FileSystemAdapter {
   getBasePath() { return "/path/to/Vault"; }
 }
@@ -132,10 +136,14 @@ class MarkdownView {
   };
 }
 
-function fixtureApp(desktop = false) {
+function fixtureApp(desktop = false, courseFolders: string[] = []) {
   const files = new Map<string, Uint8Array>();
   const folders = new Set(["", "DEMO101", "Custom Config"]);
-  const listeners = new Map<string, Listener>();
+  const listeners = new Map<string, (file: TFile | TFolder, oldPath?: string) => unknown>();
+  const metadata = new Map<string, (file?: TFile) => unknown>();
+  const reads: string[] = [];
+  const listings: string[] = [];
+  let readHook: ((path: string) => Promise<void>) | undefined;
   const notices: string[] = [];
   const commands: string[] = [];
   let stateRenameFails = false;
@@ -160,12 +168,13 @@ function fixtureApp(desktop = false) {
       await sidebar.view.onOpen();
     },
   };
+  let activeFile = lecture;
   const workspace = {
     onLayoutReady: (callback: Listener) => callback(),
     getLeavesOfType: () => sidebar.view ? [sidebar] : [],
     getRightLeaf: () => sidebar,
     revealLeaf: async () => {},
-    getActiveFile: () => new TFile(lecture),
+    getActiveFile: () => new TFile(activeFile),
     getMostRecentLeaf: () => ({
       view: note,
       openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
@@ -179,13 +188,21 @@ function fixtureApp(desktop = false) {
   const vault = {
     configDir: "Custom Config",
     adapter: Object.assign(new FileSystemAdapter(), {
-      list: async (path: string) => ({
+      list: async (path: string) => {
+        listings.push(path);
+        return {
         files: [...files.keys()].filter(child => parent(child) === path),
         folders: [...folders].filter(child => child && parent(child) === path),
-      }),
+        };
+      },
       stat: async (path: string) => files.has(path) ? { type: "file" } : folders.has(path) ? { type: "folder" } : null,
       exists: async (path: string) => files.has(path) || folders.has(path),
-      readBinary: async (path: string) => files.get(path)!.slice().buffer,
+      readBinary: async (path: string) => {
+        reads.push(path);
+        const bytes = files.get(path)!.slice().buffer;
+        await readHook?.(path);
+        return bytes;
+      },
       writeBinary: async (path: string, data: ArrayBuffer) => write(path, data),
       rename: async (path: string, target: string) => {
         assert.ok(!files.has(target), "Mobile adapter fixture refuses rename-over-existing");
@@ -199,22 +216,29 @@ function fixtureApp(desktop = false) {
       remove: async (path: string) => { files.delete(path); },
     }),
     getName: () => "Fixture Vault",
-    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
-    on: (event: string, handler: Listener) => listeners.set(event, handler),
+    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : folders.has(path) ? new TFolder(path) : null,
+    getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith(".md")).map(path => new TFile(path)),
+    on: (event: string, handler: (file: TFile | TFolder, oldPath?: string) => unknown) => listeners.set(event, handler),
     createFolder: async (path: string) => {
       assert.ok(folders.has(parent(path)) && !folders.has(path));
       folders.add(path);
-      listeners.get("create")?.();
+      listeners.get("create")?.(new TFolder(path));
     },
     createBinary: async (path: string, data: ArrayBuffer) => {
       assert.ok(!files.has(path));
       write(path, data);
-      listeners.get("create")?.();
+      listeners.get("create")?.(new TFile(path));
       return new TFile(path);
     },
     modifyBinary: async (file: TFile, data: ArrayBuffer) => {
       write(file.path, data);
-      listeners.get("modify")?.();
+      listeners.get("modify")?.(file);
+    },
+    process: async (file: TFile, update: (source: string) => string) => {
+      const content = update(new TextDecoder("utf-8", { ignoreBOM: true }).decode(files.get(file.path)));
+      write(file.path, new TextEncoder().encode(content).buffer);
+      listeners.get("modify")?.(file);
+      return content;
     },
     delete: async (file: TFile) => { files.delete(file.path); },
   };
@@ -226,11 +250,12 @@ function fixtureApp(desktop = false) {
     readonly app = {
       vault, workspace,
       fileManager: { trashFile: async (file: TFile) => { files.delete(file.path); } },
-      metadataCache: { on() {}, getFileCache: () => null, getFirstLinkpathDest: () => null },
+      metadataCache: { on: (event: string, handler: (file?: TFile) => unknown) => metadata.set(event, handler), getFileCache: () => null, getFirstLinkpathDest: () => null },
     };
     async loadData() {
       return {
         mcpEnabled: true,
+        courseFolders,
         port: desktop ? 0 : defaultPort,
         llm: { baseUrl: "https://example.invalid/v1", model: "fixture", apiKey: "demo-key" },
       };
@@ -249,13 +274,20 @@ function fixtureApp(desktop = false) {
     readonly containerEl = new Element();
   }
   class Setting {
-    constructor(private readonly el: Element) {}
+    readonly descEl: Element;
+    constructor(private readonly el: Element) { this.descEl = el.createDiv(); }
     setName(text: string) { this.el.createEl("label", { text }); return this; }
     setHeading() { return this; }
     setDesc() { return this; }
     addToggle() { return this; }
     addText() { return this; }
-    addTextArea() { return this; }
+    addTextArea(callback: (text: { inputEl: Element; setValue(value: string): void; onChange(): void; setPlaceholder(): unknown }) => void) {
+      const inputEl = this.el.createEl("textarea");
+      const text = { inputEl, setValue(value: string) { inputEl.value = value; return text; }, onChange() {}, setPlaceholder() { return text; } };
+      callback(text);
+      return this;
+    }
+    addButton() { return this; }
   }
   class Notice {
     constructor(text: string) { notices.push(text); }
@@ -264,7 +296,7 @@ function fixtureApp(desktop = false) {
   }
   const requests: string[] = [];
   const obsidian = {
-    ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile,
+    ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder,
     Platform: { isDesktop: desktop, isDesktopApp: desktop, isWin: false },
     requestUrl: async ({ url, method, body, headers }: { url: string; method: string; body: string; headers: Record<string, string> }) => {
       assert.equal(url, "https://example.invalid/v1/chat/completions");
@@ -298,7 +330,9 @@ function fixtureApp(desktop = false) {
     AbortController, AbortSignal, TextEncoder, TextDecoder, URL, Headers, atob, btoa, setTimeout, clearTimeout,
   };
   return {
-    context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers,
+    context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers, reads, listings, listeners, metadata,
+    setActiveFile: (path: string) => { activeFile = path; },
+    setReadHook: (hook?: (path: string) => Promise<void>) => { readHook = hook; },
     settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
   };
 }
@@ -360,7 +394,7 @@ void test("bundled plugin loads and runs the mobile workflow without Node module
 
     await app.vault.modifyBinary(new TFile(lecture), new TextEncoder().encode(original + "\nNew bilingual evidence 更新").buffer);
     app.flushTimers();
-    await plugin.wiki.refresh(false);
+    await plugin["flushChanges"]();
     assert.equal(plugin.wiki.search({ query: "更新", mode: "exact" })[0].path, lecture);
     assert.equal((await plugin.wiki.verify("DEMO101")).stale_pages[0], page.path);
     await plugin.compile("DEMO101");
@@ -419,6 +453,84 @@ void test("desktop plugin serves the Vault API index and displays selectable MCP
   } finally {
     plugin.settings.mcpEnabled = false;
     await plugin.restartServer();
+    plugin.onunload();
+  }
+});
+
+void test("mobile Vault batches read only changed notes, drain events during refresh and use metadata without disk reads", async () => {
+  const app = fixtureApp();
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    app.reads.length = 0;
+    app.listings.length = 0;
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    app.setReadHook(async path => {
+      if (path === lecture) {
+        start();
+        await released;
+      }
+    });
+    const change = (path: string, content: string) => app.vault.modifyBinary(new TFile(path), new TextEncoder().encode(content).buffer);
+    await change(lecture, "# Incremental lecture alpha");
+    await change(lecture, "# Incremental lecture final");
+    app.flushTimers();
+    await started;
+    await change(lab, "# Incremental lab final");
+    release();
+    await plugin["flushChanges"]();
+    app.setReadHook();
+    assert.deepEqual(app.reads, [lecture, lab]);
+    assert.deepEqual(app.listings, []);
+    assert.equal(plugin.wiki.search({ query: "lecture final", mode: "exact" })[0].path, lecture);
+    assert.equal(plugin.wiki.search({ query: "lab final", mode: "exact" })[0].path, lab);
+
+    app.reads.length = 0;
+    app.metadata.get("resolve")?.(new TFile(lecture));
+    app.metadata.get("resolved")?.();
+    app.flushTimers();
+    await plugin["flushChanges"]();
+    assert.deepEqual(app.reads, []);
+    assert.deepEqual(app.listings, []);
+
+    const renamed = "DEMO101/Renamed.md";
+    app.files.set(renamed, app.files.get(lecture)!);
+    app.files.delete(lecture);
+    app.listeners.get("rename")?.(new TFile(renamed), lecture);
+    app.flushTimers();
+    await plugin["flushChanges"]();
+    assert.equal(plugin.wiki.search({ query: "lecture final", mode: "exact" })[0].path, renamed);
+    assert.equal((await plugin.wiki.reader.read({ path: lecture })).freshness, "gone");
+  } finally {
+    plugin.onunload();
+  }
+});
+
+void test("mobile settings expose searchable folder previews and commands use the nested course root", async () => {
+  const roots = ["Courses/CS101", "Courses/CS102"];
+  const app = fixtureApp(false, roots);
+  await app.vault.createFolder("Courses");
+  for (const root of roots) {
+    await app.vault.createFolder(root);
+    await app.vault.createBinary(root + "/Lecture.md", new TextEncoder().encode("# Nested lecture").buffer);
+  }
+  app.setActiveFile("Courses/CS102/Lecture.md");
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    assert.equal(plugin["activeCourse"](), "Courses/CS102");
+    const settings = app.settings();
+    assert.ok(settings.getSettingDefinitions().some(group => group.items.some(item => item.name === "Course folders")));
+    settings.display();
+    const preview = settings.containerEl.descendants().map(item => item.text);
+    for (const root of roots) assert.ok(preview.some(text => text.includes(`${root} · 1 notes · ${root}/Wiki/`)));
+    assert.deepEqual(Array.from(plugin.wiki.courseIds()), roots);
+  } finally {
     plugin.onunload();
   }
 });

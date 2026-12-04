@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { link, lstat, mkdir, readFile, rm, symlink, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, readFile, rename, rm, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { NodeVaultStore } from "../cli/vault-store.mts";
@@ -226,4 +226,240 @@ void test("compiler with an injected transport records complete source tables an
   assert.deepEqual(deleted.removed, ["DEMO101/Wiki/Compiled/Week 10 - Vision.md"]);
   assert.deepEqual(deleted.health.orphan_pages, []);
   assert.deepEqual(wiki.changes("DEMO101").deleted, []);
+});
+
+const compilerSettings = { baseUrl: "https://example.invalid", apiKey: "test-key", model: "fixture" };
+const modelResponse = (text: string) => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: text } }] }) });
+
+void test("managed compilation preserves edits outside its block byte-for-byte, including after source deletion", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "Courses/CS101";
+  const source = course + "/Week 1 Lecture.md";
+  const page = course + "/Wiki/Compiled/Week 1 Lecture.md";
+  const wiki = new CourseWiki(new NodeVaultStore(data.root), [], undefined, undefined, [course]);
+  let summary = "First synthesis";
+  const compiler = new LlmCompiler(wiki, compilerSettings, async () => modelResponse(summary));
+  await data.write(source, "# Source\nOld facts");
+  await data.write(course + "/Wiki/00 - CS101 Wiki Index.md", "# Personal index\r\n<!-- Keep this --> \r\n");
+  await data.write(course + "/Wiki/Coverage.md", "# Personal coverage\r\nSpace preserved  \r\n");
+  assert.deepEqual((await compiler.compile(course)).compiled, [source]);
+
+  const read = (path: string) => readFile(join(data.root, path), "utf8");
+  const before = "\uFEFF<!-- personal comment -->\r\n";
+  const after = "\r\nMy notes with a literal [[Windows\\Path]]  \r\n";
+  const originalGenerated = (await read(page)).replaceAll("\n", "\r\n");
+  // Normalize only the managed part to its originally recorded bytes.
+  const withNotes = before + originalGenerated.replace(
+    /<!-- course-wiki:start -->[\s\S]*<!-- course-wiki:end -->/,
+    match => match.replaceAll("\r\n", "\n")) + after;
+  await data.write(page, withNotes);
+  await wiki.refreshPaths([{ path: page }]);
+  assert.deepEqual(wiki.changes(course).page_edited, [page]);
+  assert.deepEqual(wiki.changes(course).source_changed, []);
+
+  await data.write(source, "# Source\nNew facts");
+  summary = "Second synthesis";
+  assert.deepEqual((await compiler.compile(course)).compiled, [source]);
+  const compiled = await read(page);
+  assert.ok(compiled.startsWith(before) && compiled.endsWith(after));
+  assert.match(compiled, /Second synthesis/);
+  assert.doesNotMatch(compiled, /First synthesis/);
+  assert.ok((await read(course + "/Wiki/00 - CS101 Wiki Index.md")).startsWith("# Personal index\r\n<!-- Keep this --> \r\n"));
+  assert.ok((await read(course + "/Wiki/Coverage.md")).startsWith("# Personal coverage\r\nSpace preserved  \r\n"));
+
+  await unlink(join(data.root, source));
+  const result = await compiler.compile(course);
+  assert.deepEqual(result.removed, [page]);
+  const retained = await read(page);
+  assert.ok(retained.startsWith(before) && retained.endsWith(after));
+  assert.match(retained, /course-wiki:source-removed/);
+  assert.doesNotMatch(retained, /Second synthesis/);
+  assert.match(await read(course + "/Wiki/Coverage.md"), /Removed unsupported claims/);
+});
+
+void test("legacy generated pages with manual edits require review and concurrent compilation cannot overwrite drafts", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "Courses/CS101";
+  const legacySource = course + "/Lecture A.md";
+  const source = course + "/Lecture B.md";
+  const legacy = course + "/Wiki/Compiled/Lecture A.md";
+  const target = course + "/Wiki/Compiled/Lecture B.md";
+  const wiki = new CourseWiki(new NodeVaultStore(data.root), [], undefined, undefined, [course]);
+  await data.write(legacySource, "Original legacy source");
+  await data.write(source, "Original second source");
+  const legacyPage = "# Legacy\n<!-- course-wiki:generated -->\nOld synthesis\n";
+  await wiki.writePage(course, "Compiled/Lecture A.md", legacyPage, [legacySource], null);
+  const edited = legacyPage + "\nPersonal legacy notes";
+  await data.write(legacy, edited);
+  const compiler = new LlmCompiler(wiki, compilerSettings, async (_url, request) => {
+    assert.equal(typeof request.body, "string");
+    const payload = JSON.parse(request.body as string) as { messages: { content: string }[] };
+    assert.equal((JSON.parse(payload.messages[1].content) as { source: string }).source, source);
+    await data.write(target, "# Concurrent draft");
+    return modelResponse("Cannot overwrite the draft");
+  });
+  const result = await compiler.compile(course);
+  assert.deepEqual(result.compiled, []);
+  assert.ok(result.failed.some(item => item.path === legacy && /Manual review/.test(item.reason)));
+  assert.ok(result.failed.some(item => item.path === target && /Wiki page conflict/.test(item.reason)));
+  assert.equal(await readFile(join(data.root, legacy), "utf8"), edited);
+  assert.equal(await readFile(join(data.root, target), "utf8"), "# Concurrent draft");
+  const coverage = await readFile(join(data.root, course + "/Wiki/Coverage.md"), "utf8");
+  assert.match(coverage, /Needs review.*Lecture A.*Manual review/);
+  assert.match(coverage, /Needs review.*Lecture B.*Wiki page conflict/);
+
+  await unlink(join(data.root, legacySource));
+  const removed = await compiler.compile(course);
+  assert.ok(removed.failed.some(item => item.path === legacy && /Manual review/.test(item.reason)));
+  assert.equal(await readFile(join(data.root, legacy), "utf8"), edited);
+});
+
+void test("write conflicts are detected after staging and versioned requests cannot both replace the same page", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const target = "DEMO101/Wiki/Conflict.md";
+  let editDuringStage = false;
+  class RacingStore extends NodeVaultStore {
+    override async stage(path: string, content: Uint8Array) {
+      const staged = await super.stage(path, content);
+      if (editDuringStage && path.endsWith("/.wiki_state.json")) await data.write(target, "# Edited during request");
+      return staged;
+    }
+  }
+  const wiki = new CourseWiki(new RacingStore(data.root));
+  const initial = await wiki.writePage("DEMO101", "Conflict.md", "# Initial", [], "");
+  await assert.rejects(wiki.writePage("DEMO101", "Conflict.md", "# Exists", [], null), /Wiki page conflict/);
+  const statePath = join(data.root, "DEMO101/Wiki/.wiki_state.json");
+  const state = await readFile(statePath, "utf8");
+  editDuringStage = true;
+  await assert.rejects(wiki.writePage("DEMO101", "Conflict.md", "# Replace", [], initial.content_hash), /Wiki page conflict/);
+  assert.equal(await readFile(statePath, "utf8"), state);
+  assert.equal(await readFile(join(data.root, target), "utf8"), "# Edited during request");
+  editDuringStage = false;
+  const expected = hash("# Edited during request");
+  const writes = await Promise.allSettled(["# First write", "# Second write"].map(content =>
+    wiki.writePage("DEMO101", "Conflict.md", content, [], expected)));
+  assert.deepEqual(writes.map(result => result.status), ["fulfilled", "rejected"]);
+  assert.equal(await readFile(join(data.root, target), "utf8"), "# First write");
+});
+
+void test("configured nested courses isolate roles, search, compilation, coverage, active notes and writes", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const roots = ["Courses/CS101", "Courses/CS102", "2025/CS101", "2026/CS101"];
+  await Promise.all(roots.flatMap((course, index) => [
+    data.write(course + "/Lectures/Week 1.md", `# Lecture\nUnique lesson ${index}`),
+    data.write(course + "/Wiki/Existing.md", `# Existing Wiki ${index}`),
+  ]));
+  await data.write("Courses/Parent.md", "# Must not be indexed");
+  const store = new NodeVaultStore(data.root);
+  const implicit = new CourseWiki(store);
+  await implicit.refresh();
+  assert.ok(implicit.courseIds().includes("Courses"));
+  assert.ok(implicit.courseIds().includes("DEMO101"));
+  assert.equal(implicit.activeCourse("Courses/CS102/Lectures/Week 1.md"), "Courses");
+
+  const wiki = new CourseWiki(store, [], undefined, undefined, roots);
+  await wiki.refresh();
+  assert.deepEqual(wiki.courseIds(), [...roots].sort());
+  assert.equal(new Set(wiki.list().map(course => course.display_name)).size, roots.length);
+  assert.equal(wiki.activeCourse("Courses/Parent.md"), undefined);
+  assert.equal(wiki.search({ query: "Must not be indexed", mode: "exact" }).length, 0);
+  const compiler = new LlmCompiler(wiki, compilerSettings, async () => modelResponse("Compiled nested lesson"));
+  for (const [index, course] of roots.entries()) {
+    const source = course + "/Lectures/Week 1.md";
+    assert.equal(wiki.activeCourse(source), course);
+    assert.equal(wiki.search({ course, role: "wiki", query: "Existing Wiki" })[0].path, course + "/Wiki/Existing.md");
+    assert.equal(wiki.search({ course, query: "Unique lesson " + index, mode: "exact" })[0].path, source);
+    assert.deepEqual((await compiler.compile(course)).compiled, [source]);
+    const page = course + "/Wiki/Compiled/Lectures/Week 1.md";
+    assert.match(await readFile(join(data.root, page), "utf8"), /Compiled nested lesson/);
+    const report = await wiki.verify(course);
+    assert.match(report.index_path ?? "", new RegExp("^" + course + "/Wiki/"));
+    assert.deepEqual(report.uncovered_sources, []);
+    const coverage = await readFile(join(data.root, course + "/Wiki/Coverage.md"), "utf8");
+    assert.ok(coverage.includes(source.replace(/\.md$/, "")));
+    for (const other of roots.filter(root => root !== course)) assert.ok(!coverage.includes(other));
+    await assert.rejects(wiki.writePage(course, "Cross.md", "Cross course", [roots[(index + 1) % roots.length] + "/Lectures/Week 1.md"]), /indexed source in this course/);
+  }
+  await assert.rejects(lstat(join(data.root, "Courses/Wiki")), { code: "ENOENT" });
+});
+
+void test("incremental updates read one edited note, purge renamed subtree postings and avoid full scans on repeated writes", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const reads: string[] = [];
+  const lists: string[] = [];
+  class CountingStore extends NodeVaultStore {
+    override readFile(path: string) { reads.push(path); return super.readFile(path); }
+    override list(path: string) { lists.push(path); return super.list(path); }
+  }
+  const wiki = new CourseWiki(new CountingStore(data.root));
+  await wiki.refresh();
+  reads.length = 0;
+  lists.length = 0;
+  await data.write(lecture, "# Edited\nuniqueincremental");
+  assert.deepEqual([...await wiki.refreshPaths([{ path: lecture }, { path: lecture }])], ["DEMO101"]);
+  assert.deepEqual(reads, [lecture]);
+  assert.deepEqual(lists, []);
+  assert.equal(wiki.search({ query: "uniqueincremental" })[0].path, lecture);
+
+  const old = "DEMO101/Exam Revision";
+  const moved = "DEMO202/Renamed";
+  await rename(join(data.root, old), join(data.root, moved));
+  const affected = await wiki.refreshPaths([{ path: old, subtree: true, removed: true }, { path: moved, subtree: true }]);
+  assert.deepEqual([...affected].sort(), ["DEMO101", "DEMO202"]);
+  assert.ok(wiki.search({ query: "PDDL" }).every(hit => hit.path.startsWith(moved + "/")));
+  assert.equal(wiki.search({ query: "PDDL", course: "DEMO101" }).length, 0);
+  assert.equal((await wiki.reader.read({ path: revision })).freshness, "gone");
+
+  reads.length = 0;
+  lists.length = 0;
+  await Promise.all(["First.md", "Second.md", "Third.md"].map(path =>
+    wiki.writePage("DEMO101", path, "# Incremental write", [], null)));
+  assert.deepEqual(lists, []);
+  assert.ok(reads.every(path => path.startsWith("DEMO101/Wiki/")));
+  assert.equal(new Set(wiki.search({ query: "Incremental write", role: "wiki" }).map(hit => hit.path)).size, 3);
+});
+
+void test("compiler refuses an occupied output path and protects concurrent Index and Coverage edits", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "Courses/CS101";
+  const wikiPath = course + "/Wiki/";
+  const source = course + "/Lecture.md";
+  const concept = wikiPath + "Compiled/Lecture.md";
+  const names = ["00 - CS101 Wiki Index.md", "Coverage.md"];
+  let race = false;
+  class ReportRaceStore extends NodeVaultStore {
+    override async stage(path: string, content: Uint8Array) {
+      const staged = await super.stage(path, content);
+      if (race && names.some(name => path === wikiPath + name)) await data.write(path, "# A concurrent manual report edit");
+      return staged;
+    }
+  }
+  await data.write(source, "Original source");
+  await data.write(concept, "# A hand-authored concept");
+  for (const name of names) await data.write(wikiPath + name, "# Manual report");
+  const wiki = new CourseWiki(new ReportRaceStore(data.root), [], undefined, undefined, [course]);
+  let modelCalls = 0;
+  const compiler = new LlmCompiler(wiki, compilerSettings, async () => {
+    modelCalls++;
+    return modelResponse("Synthesis");
+  });
+  const first = await compiler.compile(course);
+  assert.ok(first.failed.some(item => item.path === concept && /Manual review/.test(item.reason)));
+  assert.equal(modelCalls, 0);
+  assert.equal(await readFile(join(data.root, concept), "utf8"), "# A hand-authored concept");
+  await unlink(join(data.root, concept));
+  await data.write(wikiPath + "New concept.md", "# An additional Wiki concept");
+  race = true;
+  const second = await compiler.compile(course);
+  assert.equal(modelCalls, 1);
+  assert.deepEqual(second.compiled, [source]);
+  assert.deepEqual(second.failed.map(item => item.path), names.map(name => wikiPath + name));
+  assert.ok(second.failed.every(item => /Wiki page conflict/.test(item.reason)));
+  for (const name of names) assert.equal(await readFile(join(data.root, wikiPath + name), "utf8"), "# A concurrent manual report edit");
 });

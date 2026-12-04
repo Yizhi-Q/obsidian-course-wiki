@@ -1,5 +1,5 @@
 import { decode, hash } from "./bytes.ts";
-import { basename, relativePath, safeParts } from "./vault-path.ts";
+import { basename, relativePath } from "./vault-path.ts";
 import type { VaultStore } from "./vault-store.ts";
 import { normalize, parseMarkdown, type ParsedMarkdown } from "./markdown-parser.ts";
 
@@ -8,7 +8,33 @@ export const stateName = ".wiki_state.json";
 export const removedSourceMarker = "<!-- course-wiki:source-removed -->";
 export const roles = ["wiki", "map", "lecture", "quiz", "lab", "revision", "cheatsheet", "other"] as const;
 export type Role = typeof roles[number];
-export const indexTitle = (course: string) => `00 - ${course.match(/^[A-Z]+\d+\b/i)?.[0] ?? course} Wiki Index`;
+export const indexTitle = (course: string) => {
+  const name = basename(course);
+  return `00 - ${name.match(/^[A-Z]+\d+\b/i)?.[0] ?? name} Wiki Index`;
+};
+
+export function normalizeCourseFolders(folders: string[]) {
+  return [...new Set(folders.map(folder => relativePath(folder.trim().replace(/[/\\]+$/, ""))))];
+}
+
+export const courseDisplayName = (course: string) => basename(course) === course ? course :
+  `${basename(course)} (${course.slice(0, course.lastIndexOf("/"))})`;
+
+export const within = (path: string, root: string) => path === root || path.startsWith(root + "/");
+
+export interface VaultChange {
+  path: string;
+  subtree?: boolean;
+  removed?: boolean;
+}
+
+async function mapLimited<T, U>(items: T[], map: (item: T) => Promise<U>) {
+  const result: U[] = [];
+  for (let offset = 0; offset < items.length; offset += 32) {
+    result.push(...await Promise.all(items.slice(offset, offset + 32).map(map)));
+  }
+  return result;
+}
 export const hasOwn = (object: object, key: string) => Object.hasOwn(object, key);
 
 export interface Note {
@@ -23,25 +49,26 @@ export interface Note {
 export interface WikiState {
   version: 1;
   sources: Record<string, string>;
-  pages: Record<string, { hash: string; sources: Record<string, string> }>;
+  pages: Record<string, { hash: string; sources: Record<string, string>; managed_hash?: string }>;
 }
 
 export const emptyState = (): WikiState => ({ version: 1, sources: {}, pages: {} });
 const sha = /^[a-f0-9]{64}$/;
 export interface Course {
   course: string;
+  display_name: string;
   notes: Note[];
   state: WikiState;
   state_error?: string;
 }
 
-export function classify(path: string, type?: string): Role {
-  path = relativePath(path);
-  const [, first] = path.split("/");
+export function classify(path: string, type?: string, course = relativePath(path).split("/")[0]): Role {
+  path = relativePath(path).slice(course.length + 1);
+  const [first] = path.split("/");
   const title = normalize(basename(path).replace(/\.md$/i, ""));
-  const parent = normalize(path.split("/").slice(1, -1).join(" ")).replace(/[_-]+/g, " ");
+  const parent = normalize(path.split("/").slice(0, -1).join(" ")).replace(/[_-]+/g, " ");
   const declared = normalize(type ?? "");
-  if (first === "Wiki" && path.split("/").length > 2) return "wiki";
+  if (first === "Wiki" && path.includes("/")) return "wiki";
   if (/^00\s*-.*\b(?:course|vault) map$/.test(title) || declared === "map") return "map";
   if (/cheat[\s_-]*sheet/.test(title) || declared === "cheatsheet") return "cheatsheet";
   if (/\b(?:revision|review|error log|mock exam|sample exam|retest|final practice)\b/.test(`${title} ${parent}`) || declared === "revision") return "revision";
@@ -57,11 +84,16 @@ export class VaultScanner {
   readonly store: VaultStore;
   private readonly exclusions: RegExp[];
   private readonly configDir?: string;
-  private cache = new Map<string, Note>();
+  readonly courseFolders: string[];
+  private readonly explicit: Set<string>;
+  private groups = new Map<string, Map<string, Note>>();
+  private states = new Map<string, Pick<Course, "state" | "state_error">>();
 
-  constructor(store: VaultStore, exclusions: string[] = [], configDir?: string) {
+  constructor(store: VaultStore, exclusions: string[] = [], configDir?: string, courseFolders: string[] = []) {
     this.store = store;
     this.configDir = configDir ? relativePath(configDir) : undefined;
+    this.courseFolders = normalizeCourseFolders(courseFolders).sort((a, b) => b.length - a.length);
+    this.explicit = new Set(this.courseFolders);
     this.exclusions = [...defaultExclusions, ...exclusions].map(pattern => {
       const escaped = pattern.trim().split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
       return new RegExp(`^${escaped}$`, "i");
@@ -81,21 +113,25 @@ export class VaultScanner {
   }
 
   async readState(course: string): Promise<WikiState> {
-    if (safeParts(course).length !== 1) throw new Error("Invalid course");
-    const raw = await this.readFile(`${course}/Wiki/${stateName}`);
+    return this.parseState(course, await this.readFile(`${course}/Wiki/${stateName}`));
+  }
+
+  parseState(course: string, raw: Uint8Array | null): WikiState {
+    if (this.courseRootFor(`${course}/Wiki/${stateName}`) !== course) throw new Error("Invalid course");
     if (!raw) return emptyState();
     const data = JSON.parse(decode(raw)) as WikiState;
     const validHashes = (record: unknown) => record && typeof record === "object" && !Array.isArray(record) &&
       Object.values(record).every(value => typeof value === "string" && sha.test(value));
     if (data?.version !== 1 || !validHashes(data.sources) || !data.pages || typeof data.pages !== "object" ||
-      Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && typeof page.hash === "string" && sha.test(page.hash) && validHashes(page.sources))) {
+      Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && typeof page.hash === "string" && sha.test(page.hash) && validHashes(page.sources) &&
+        (page.managed_hash === undefined || (typeof page.managed_hash === "string" && sha.test(page.managed_hash))))) {
       throw new Error(`Invalid Wiki state: ${course}/Wiki/${stateName}`);
     }
     const normalizeKeys = <T>(entries: Record<string, T>, prefix: string, value: (item: T) => T) => {
       const normalized = new Map<string, T>();
       for (const [key, item] of Object.entries(entries)) {
         const path = relativePath(key);
-        if (!path.startsWith(prefix) || !/\.md$/i.test(path) || normalized.has(path)) {
+        if (!path.startsWith(prefix) || this.courseRootFor(path) !== course || !/\.md$/i.test(path) || normalized.has(path)) {
           throw new Error(`Invalid Wiki state path: ${path}`);
         }
         normalized.set(path, value(item));
@@ -106,11 +142,11 @@ export class VaultScanner {
     return {
       version: 1,
       sources: sources(data.sources),
-      pages: normalizeKeys(data.pages, course + "/Wiki/", page => ({ hash: page.hash, sources: sources(page.sources) })),
+      pages: normalizeKeys(data.pages, course + "/Wiki/", page => ({ ...page, sources: sources(page.sources) })),
     };
   }
 
-  async linkablePaths() {
+  async linkablePaths(directory = "") {
     const walk = async (parent: string): Promise<string[]> => {
       const entries = await this.store.list(parent);
       const paths = await Promise.all(entries.filter(entry => !entry.name.startsWith(".")).map(async entry => {
@@ -120,77 +156,176 @@ export class VaultScanner {
       }));
       return paths.flat();
     };
-    return walk("");
+    return walk(directory);
   }
 
-  private async discover(relative: string): Promise<string[]> {
-    const entries = await this.store.list(relative);
-    const paths = await Promise.all(entries.map(async entry => {
-      const path = `${relative}/${entry.name}`;
-      if (path === this.configDir || this.excluded(entry.name)) return [];
-      if (entry.kind === "directory") return this.discover(path);
-      return /\.md$/i.test(entry.name) ? [path] : [];
+  private courseRootFor(path: string) {
+    if (this.explicit.size) return this.courseFolders.find(root => path.startsWith(root + "/"));
+    const separator = path.indexOf("/");
+    return separator < 0 ? undefined : path.slice(0, separator);
+  }
+
+  courseFor(path: string) {
+    if (this.configDir && within(path, this.configDir)) return undefined;
+    const course = this.courseRootFor(path);
+    if (!course || course.split("/").some(part => part.startsWith(".")) || (!this.explicit.size && this.excluded(course))) return undefined;
+    const relative = path.slice(course.length + 1).split("/");
+    return relative.slice(0, -1).some(part => this.excluded(part)) ? undefined : course;
+  }
+
+  indexesMarkdown(path: string) {
+    return /\.md$/i.test(path) && !this.excluded(basename(path)) ? this.courseFor(path) : undefined;
+  }
+
+  private async discover(directory: string): Promise<string[]> {
+    if (this.configDir && within(directory, this.configDir)) return [];
+    const entries = await this.store.list(directory);
+    const paths = await Promise.all(entries.map(async ({ name, kind }) => {
+      const path = directory + "/" + name;
+      if (this.excluded(name) || this.explicit.has(path) || this.configDir === path) return [];
+      return kind === "directory" ? this.discover(path) : /\.md$/i.test(name) ? [path] : [];
     }));
     return paths.flat();
   }
 
+  private async readNote(path: string, course: string, previous?: Note) {
+    const buffer = await this.readFile(path);
+    if (!buffer) return null;
+    const content_hash = hash(buffer);
+    if (previous?.content_hash === content_hash) return previous;
+    const parsed = parseMarkdown(decode(buffer));
+    return { path, course, content_hash, role: classify(path, parsed.metadata.type, course), bytes: buffer.length, parsed };
+  }
+
+  private async loadState(course: string): Promise<Pick<Course, "state" | "state_error">> {
+    try {
+      return { state: await this.readState(course) };
+    } catch (error) {
+      return { state: emptyState(), state_error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private snapshot(course: string): Course | null {
+    const notes = [...(this.groups.get(course)?.values() ?? [])].sort((a, b) => a.path.localeCompare(b.path));
+    if (!notes.length && !this.explicit.has(course)) return null;
+    return { course, display_name: courseDisplayName(course),
+      notes, ...this.states.get(course) ?? { state: emptyState() } };
+  }
+
   async scan() {
-    const entries = await this.store.list("");
-    const next = new Map<string, Note>();
-    const groups = await Promise.all(entries.filter(entry =>
-      entry.kind === "directory" && entry.name !== this.configDir && !this.excluded(entry.name),
-    ).map(async ({ name: course }) => {
-      const paths = await this.discover(course);
-      const notes: Note[] = [];
-      // Limit concurrent opens for large courses.
-      for (let offset = 0; offset < paths.length; offset += 32) {
-        const group = await Promise.all(paths.slice(offset, offset + 32).map(async path => {
-          const buffer = await this.readFile(path);
-          if (!buffer) return null;
-          const content_hash = hash(buffer);
-          const previous = this.cache.get(path);
-          if (previous?.content_hash === content_hash) return previous;
-          const parsed = parseMarkdown(decode(buffer));
-          return { path, course, role: classify(path, parsed.metadata.type), content_hash, bytes: buffer.length, parsed };
-        }));
-        for (const note of group) {
-          if (!note) continue;
-          notes.push(note);
-          next.set(note.path, note);
+    const roots = this.explicit.size ? this.courseFolders : (await this.store.list("")).filter(entry =>
+      entry.kind === "directory" && entry.name !== this.configDir && !this.excluded(entry.name)).map(entry => entry.name);
+    const paths = (await Promise.all(roots.map(async course =>
+      (await this.discover(course)).map(path => ({ course, path }))))).flat();
+    const notes = await mapLimited(paths, ({ course, path }) => this.readNote(path, course, this.groups.get(course)?.get(path)));
+    const groups = new Map(roots.map(course => [course, new Map<string, Note>()]));
+    for (const note of notes) if (note) groups.get(note.course)!.set(note.path, note);
+    const active = roots.filter(course => this.explicit.has(course) || groups.get(course)!.size);
+    const states = await mapLimited(active, course => this.loadState(course));
+    this.groups = groups;
+    this.states = new Map(active.map((course, index) => [course, states[index]]));
+    return active.map(course => this.snapshot(course)).filter((course): course is Course => course !== null);
+  }
+
+  async update(changes: VaultChange[]) {
+    const affected = new Set<string>();
+    const states = new Set<string>();
+    const reads = new Map<string, string>();
+    const removals = new Map<string, string>();
+    for (const { path: raw, subtree, removed } of changes) {
+      const path = relativePath(raw);
+      if (subtree) {
+        for (const file of reads.keys()) if (within(file, path)) reads.delete(file);
+        for (const [course, notes] of this.groups) {
+          if (!within(path, course) && !within(course, path)) continue;
+          for (const file of notes.keys()) if (within(file, path)) removals.set(file, course);
+          if (within(`${course}/Wiki`, path)) states.add(course);
         }
+        if (!removed) {
+          const owner = this.courseFor(path + "/note.md");
+          const roots = new Set([...this.courseFolders.filter(root => within(root, path)), ...(owner ? [owner] : [])]);
+          for (const course of roots) {
+            const directory = within(course, path) ? course : path;
+            for (const file of await this.discover(directory)) reads.set(file, course);
+            if (within(`${course}/Wiki`, path)) states.add(course);
+          }
+        }
+        continue;
       }
-      if (!notes.length) return null;
-      notes.sort((a, b) => a.path.localeCompare(b.path));
-      try {
-        return { course, notes, state: await this.readState(course) } satisfies Course;
-      } catch (error) {
-        return { course, notes, state: emptyState(), state_error: error instanceof Error ? error.message : String(error) } satisfies Course;
+      const course = this.courseFor(path);
+      if (!course) continue;
+      if (path === `${course}/Wiki/${stateName}`) states.add(course);
+      else if (this.indexesMarkdown(path)) {
+        if (removed) {
+          reads.delete(path);
+          removals.set(path, course);
+        } else reads.set(path, course);
       }
+    }
+    const results = await mapLimited([...reads], async ([path, course]) => ({
+      path, course, note: await this.readNote(path, course, this.groups.get(course)?.get(path)),
     }));
-    this.cache = next;
-    return groups.filter((course): course is Course => course !== null).sort((a, b) => a.course.localeCompare(b.course));
+    const stateResults = await mapLimited([...states], async course => [course, await this.loadState(course)] as const);
+    const updated: Note[] = [];
+    const deleted: string[] = [];
+    for (const [path, course] of removals) {
+      if (reads.has(path) || !this.groups.get(course)?.delete(path)) continue;
+      deleted.push(path);
+      affected.add(course);
+    }
+    for (const { path, course, note } of results) {
+      const group = this.groups.get(course) ?? new Map<string, Note>();
+      const previous = group.get(path);
+      if (note === previous || (!note && !previous)) continue;
+      if (note) {
+        group.set(path, note);
+        updated.push(note);
+      } else {
+        group.delete(path);
+        deleted.push(path);
+      }
+      this.groups.set(course, group);
+      affected.add(course);
+    }
+    for (const [course, state] of stateResults) {
+      this.states.set(course, state);
+      affected.add(course);
+    }
+    return { courses: new Map([...affected].map(course => [course, this.snapshot(course)])), updated, deleted };
   }
 }
 
 export const isSource = (note: Note) => note.role !== "map" && note.role !== "wiki";
 
-export function stalePages(course: Course) {
+export function pageChanges(course: Course) {
   const hashes = new Map(course.notes.map(note => [note.path, note.content_hash]));
-  return Object.entries(course.state.pages).filter(([path, page]) =>
-    hashes.has(path) && (hashes.get(path) !== page.hash || Object.entries(page.sources).some(([source, value]) => hashes.get(source) !== value))
-  ).map(([path]) => path).sort();
+  const source_changed: string[] = [];
+  const page_edited: string[] = [];
+  for (const [path, page] of Object.entries(course.state.pages)) {
+    const current = hashes.get(path);
+    if (!current) continue;
+    if (current !== page.hash) page_edited.push(path);
+    if (Object.entries(page.sources).some(([source, value]) => hashes.get(source) !== value)) source_changed.push(path);
+  }
+  return { source_changed: source_changed.sort(), page_edited: page_edited.sort() };
+}
+
+export function stalePages(course: Course, { source_changed, page_edited } = pageChanges(course)) {
+  return [...new Set([...source_changed, ...page_edited])].sort();
 }
 
 export function scanChanges(course: Course) {
   const current = new Map(course.notes.filter(isSource).map(note => [note.path, note.content_hash]));
   const previous = course.state.sources;
+  const pages = pageChanges(course);
   return {
     course: course.course,
     added: [...current.keys()].filter(path => !hasOwn(previous, path)),
     modified: [...current].filter(([path, value]) => hasOwn(previous, path) && previous[path] !== value).map(([path]) => path),
     deleted: Object.keys(previous).filter(path => !current.has(path)).sort(),
     unchanged: [...current].filter(([path, value]) => previous[path] === value).map(([path]) => path),
-    stale: stalePages(course),
+    ...pages,
+    stale: stalePages(course, pages),
     ...(course.state_error ? { state_error: course.state_error } : {}),
   };
 }

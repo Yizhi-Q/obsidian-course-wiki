@@ -10,7 +10,7 @@ export const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 type ObjectValue = Record<string, unknown>;
 type Id = string | number | null;
-type Schema = { type: "string" | "integer" | "array" | "object"; enum?: readonly string[]; minimum?: number; maximum?: number; maxLength?: number; maxItems?: number; items?: Schema; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean; anyOf?: Schema[] };
+type Schema = { anyOf: Schema[] } | { type: "string" | "integer" | "array" | "object" | "null"; enum?: readonly string[]; minimum?: number; maximum?: number; maxLength?: number; maxItems?: number; items?: Schema; properties?: Record<string, Schema>; required?: string[]; additionalProperties?: boolean };
 
 const string = { type: "string", maxLength: 8192 } as const;
 const integer = { type: "integer", minimum: 1 } as const;
@@ -20,7 +20,7 @@ const evidence = { evidence_id: string, path: string };
 
 export const tools = [
   { name: "wiki_list_courses", description: "List courses, index size and change counts.", inputSchema: paramsSchema({}) },
-  { name: "wiki_scan_changes", description: "Compare original sources against the last processed hashes and list stale pages.", inputSchema: paramsSchema({ course: string }) },
+  { name: "wiki_scan_changes", description: "Compare original sources and report source_changed and page_edited separately.", inputSchema: paramsSchema({ course: string }) },
   { name: "wiki_search", description: "Search course evidence. exact uses case-sensitive literal source text. table hits expose table_index.", inputSchema: paramsSchema({
     query: { ...string, maxLength: 500 }, course: string, role: { ...string, enum: [...roles, "table"] },
     mode: { ...string, enum: ["auto", "exact", "keyword"] }, limit: { ...integer, maximum: 100 },
@@ -32,9 +32,10 @@ export const tools = [
     ...evidence, table_index: integer,
   }) },
   { name: "wiki_related", description: "Resolve outgoing links, backlinks and embeds for one indexed Markdown path.", inputSchema: paramsSchema({ path: string }, ["path"]) },
-  { name: "wiki_write_page", description: "Write Markdown to a path relative to the course Wiki. Pass citations with evidence hashes. Requires MCP writes to be enabled.", inputSchema: paramsSchema({
-    course: string, relative_path: string, content: { ...string, maxLength: 2_000_000 }, cited_sources: {
-      type: "array", maxItems: 500, items: { ...string, anyOf: [string, paramsSchema({ path: string, content_hash: string }, ["path"])] },
+  { name: "wiki_write_page", description: "Write Markdown to a path relative to the course Wiki. Pass expected_page_hash from your page read, or null for a new page. Requires MCP writes to be enabled.", inputSchema: paramsSchema({
+    course: string, relative_path: string, content: { ...string, maxLength: 2_000_000 },
+    expected_page_hash: { anyOf: [{ type: "string", maxLength: 64 }, { type: "null" }] }, cited_sources: {
+      type: "array", maxItems: 500, items: { anyOf: [string, paramsSchema({ path: string, content_hash: string }, ["path"])] },
     },
   }, ["course", "relative_path", "content"]) },
   { name: "wiki_verify", description: "Report missing index, orphan concepts, broken links, stale pages and uncovered sources.", inputSchema: paramsSchema({ course: string }, ["course"]) },
@@ -45,8 +46,9 @@ export const errorMessage = (error: unknown) => error instanceof Error ? error.m
 const record = (value: unknown): value is ObjectValue => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function valid(value: unknown, schema: Schema): boolean {
-  if (schema.anyOf) return schema.anyOf.some(option => valid(value, option));
+  if ("anyOf" in schema) return schema.anyOf.some(option => valid(value, option));
   switch (schema.type) {
+    case "null": return value === null;
     case "string": return typeof value === "string" && value.length <= (schema.maxLength ?? Infinity) && (!schema.enum || schema.enum.includes(value));
     case "integer": return typeof value === "number" && Number.isSafeInteger(value) && value >= (schema.minimum ?? -Infinity) && value <= (schema.maximum ?? Infinity);
     case "array": return Array.isArray(value) && value.length <= (schema.maxItems ?? Infinity) && value.every(item => valid(item, schema.items!));
@@ -141,10 +143,14 @@ export class Protocol {
 
   private async call(name: string, args: ObjectValue) {
     if (name === "wiki_write_page" && !this.allowWrite()) throw new Error("MCP writes are disabled");
-    await this.wiki.refresh(name === "wiki_scan_changes" || name === "wiki_verify");
+    if (name !== "wiki_write_page") {
+      if (name === "wiki_scan_changes" || name === "wiki_verify") await this.wiki.refreshExternal();
+      else await this.wiki.refresh(false);
+    }
     switch (name) {
       case "wiki_list_courses": return this.wiki.list().map(({ changes, ...course }) => ({
         ...course, added: changes.added.length, modified: changes.modified.length, deleted: changes.deleted.length, stale: changes.stale.length,
+        source_changed: changes.source_changed.length, page_edited: changes.page_edited.length,
         ...(changes.state_error ? { state_error: changes.state_error } : {}),
       }));
       case "wiki_scan_changes": return typeof args.course === "string" ? this.wiki.changes(args.course) : this.wiki.changes();
@@ -152,7 +158,7 @@ export class Protocol {
       case "wiki_read_evidence": return this.wiki.reader.read(args);
       case "wiki_read_table": return this.wiki.reader.table(args);
       case "wiki_related": return this.wiki.related(args.path as string);
-      case "wiki_write_page": return this.wiki.writePage(args.course as string, args.relative_path as string, args.content as string, args.cited_sources as (string | Citation)[] | undefined);
+      case "wiki_write_page": return this.wiki.writePage(args.course as string, args.relative_path as string, args.content as string, args.cited_sources as (string | Citation)[] | undefined, args.expected_page_hash as string | null | undefined);
       case "wiki_verify": return this.wiki.verify(args.course as string);
       default: throw new Error("Unknown tool");
     }

@@ -4,7 +4,11 @@
 
 Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过侧边栏检索讲义、实验、复习笔记和课程 Wiki 页面，并直接跳转到原始 Markdown 的对应行号；同一套本地索引也会通过 Model Context Protocol（MCP）开放给外部大模型助手，让客户端能够按精确行号回读原文证据，并获取完整的 Markdown 表格。
 
-每门课程的 Markdown 笔记放在各自的顶层目录下即可（例如 `DEMO101/`），课程下可以有 `Wiki/` 子目录用于存放概念页和覆盖情况报告（`Coverage.md`）。索引器会根据路径、标题层级和 frontmatter 自动分类笔记角色，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供一键复制 MCP 配置。
+默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中每行输入一个 Vault 相对路径，例如 `Courses/CS101` 或 `2026/CS101`，再点击 **Apply course folders**。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、标题层级和 frontmatter 自动分类笔记角色，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
+
+0.3.0 在笔记修改、移动或删除时增量更新索引。BYOK 编译只替换 `<!-- course-wiki:start -->` 和 `<!-- course-wiki:end -->` 之间的受管内容。手写笔记和注释放在标记外，即使源笔记删除，编译器清理生成内容时也会保留它们。已有手写改动的旧版生成页会原样保留，并在 `Coverage.md` 中标记为需人工复核。
+
+MCP 客户端可区分 `source_changed` 和 `page_edited`。更新已有页面时，将读取到的目标页 `content_hash` 作为 `expected_page_hash` 传入。创建页面时传入 `null`。发生冲突时，重新读取并合并后再写入。
 
 ## 平台支持
 
@@ -68,7 +72,7 @@ MCP 连接需在桌面端使用。
 
 如需使用 `stdio` 桥接或在 Obsidian 关闭时直接无头运行，请从源码目录执行 `npm ci && npm run build` 生成 `dist/course-wiki-mcp.mjs`，将其放在固定路径并使用 Node.js 20+ 运行。在点击侧边栏的 **Stdio config** 之前，可先在 Course Wiki 设置的 **Stdio entry** 中填入该绝对路径。
 
-该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Stdio config** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
+该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Stdio config** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式会读取插件 `data.json` 中的 **Course folders**，也可重复传入 `--course <Vault 相对目录>` 来覆盖保存的根目录并直接以无头模式运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
 
 **T3 Code** 可在本地环境的 MCP 配置中使用以下 `command` 和 `args`；**Claude Desktop** 可通过 **Settings → Developer → Edit Config** 将其合并进 `claude_desktop_config.json` 并完全重启。如果桌面应用的 `PATH` 找不到 `node`，请填写 Node.js 可执行文件的绝对路径：
 

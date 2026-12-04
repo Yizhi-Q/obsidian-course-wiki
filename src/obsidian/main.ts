@@ -1,8 +1,9 @@
-import { Editor, FileSystemAdapter, MarkdownView, Notice, parseLinktext, Platform, Plugin, TFile, type WorkspaceLeaf } from "obsidian";
+import { Editor, FileSystemAdapter, MarkdownView, Notice, parseLinktext, Platform, Plugin, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
 import { CourseWiki } from "../core/course-wiki.ts";
 import { compilerReady, LlmCompiler } from "../core/llm-compiler.ts";
 import type { SearchHit } from "../core/search-engine.ts";
 import { hash } from "../core/bytes.ts";
+import type { VaultChange } from "../core/vault-scanner.ts";
 import { vaultPath } from "../core/vault-path.ts";
 import type { HttpMcp } from "../mcp/http.ts";
 import { errorMessage, Protocol } from "../mcp/protocol.ts";
@@ -24,6 +25,10 @@ export default class CourseWikiPlugin extends Plugin {
   private status?: HTMLElement;
   private serverQueue = Promise.resolve();
   private refreshTimer?: number;
+  private readonly changedPaths = new Map<string, VaultChange>();
+  private readonly metadataPaths = new Set<string>();
+  private refreshing?: Promise<void>;
+  private healthQueue = Promise.resolve();
   private settingsQueue = Promise.resolve();
   private disposed = false;
 
@@ -56,18 +61,24 @@ export default class CourseWikiPlugin extends Plugin {
     }
     this.renderStatus();
     this.registerView(sidebarType, (leaf: WorkspaceLeaf) => new Sidebar(leaf, this));
-    const changed = () => {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = window.setTimeout(() => { void this.rebuild(false); }, 220);
-    };
     this.app.workspace.onLayoutReady(() => {
       if (this.disposed) return;
-      this.registerEvent(this.app.vault.on("create", changed));
-      this.registerEvent(this.app.vault.on("modify", changed));
-      this.registerEvent(this.app.vault.on("delete", changed));
-      this.registerEvent(this.app.vault.on("rename", changed));
-      this.registerEvent(this.app.metadataCache.on("resolved", changed));
-      changed();
+      const changed = (path: string, subtree: boolean, removed = false) => {
+        this.changedPaths.delete(path);
+        this.changedPaths.set(path, { path, subtree, removed });
+        this.scheduleRefresh();
+      };
+      this.registerEvent(vault.on("create", file => changed(file.path, file instanceof TFolder)));
+      this.registerEvent(vault.on("modify", file => changed(file.path, file instanceof TFolder)));
+      this.registerEvent(vault.on("delete", file => changed(file.path, file instanceof TFolder, true)));
+      this.registerEvent(vault.on("rename", (file, oldPath) => {
+        changed(oldPath, file instanceof TFolder, true);
+        changed(file.path, file instanceof TFolder);
+      }));
+      this.registerEvent(this.app.metadataCache.on("resolve", file => this.metadataPaths.add(file.path)));
+      this.registerEvent(this.app.metadataCache.on("resolved", () => {
+        if (this.metadataPaths.size) this.scheduleRefresh();
+      }));
     });
     this.addSettingTab(new WikiSettingTab(this.app, this));
     this.addCommand({ id: "open-sidebar", name: "Open sidebar", callback: () => { void this.openSidebar(); } });
@@ -118,13 +129,12 @@ export default class CourseWikiPlugin extends Plugin {
           };
         }));
       },
-    }, this.app.vault.configDir);
+    }, this.app.vault.configDir, this.settings.courseFolders);
   }
 
   private activeCourse() {
     const path = this.app.workspace.getActiveFile()?.path;
-    const course = path?.split("/")[0];
-    return this.wiki.list().find(item => item.course === course)?.course;
+    return path ? this.wiki.activeCourse(path) : undefined;
   }
 
   async applySettings(change?: "index" | "http") {
@@ -137,7 +147,7 @@ export default class CourseWikiPlugin extends Plugin {
         await this.rebuild(false);
       }
       if (this.desktopMcp && (change === "http" || (change === "index" && this.settings.mcpEnabled))) await this.restartServer();
-      this.updateSidebars();
+      this.updateSidebars(change === "index" ? undefined : new Set());
     }).catch(error => { new Notice(`Course Wiki: ${errorMessage(error)}`); });
     await this.settingsQueue;
   }
@@ -156,7 +166,7 @@ export default class CourseWikiPlugin extends Plugin {
       await predecessor?.stop();
       if (this.disposed) return;
       this.server = undefined;
-      if (this.settings.mcpEnabled) {
+      if (Platform.isDesktop && this.settings.mcpEnabled) {
         const { HttpMcp } = await import("../mcp/http.ts");
         const runtime = await loadHttpRuntime();
         if (this.disposed) return;
@@ -173,7 +183,7 @@ export default class CourseWikiPlugin extends Plugin {
       }
     }
     this.renderStatus();
-    this.updateSidebars();
+    this.updateSidebars(new Set());
   }
 
   async toggleServer() {
@@ -194,9 +204,46 @@ export default class CourseWikiPlugin extends Plugin {
     } catch (error) { new Notice(`Course Wiki indexing failed: ${errorMessage(error)}`); }
   }
 
-  updateSidebars() {
+  private scheduleRefresh() {
+    window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => { void this.flushChanges(); }, 220);
+  }
+
+  private flushChanges() {
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = this.consumeChanges().finally(() => { this.refreshing = undefined; });
+    return this.refreshing;
+  }
+
+  private async consumeChanges() {
+    const affected = new Set<string>();
+    while (!this.disposed && (this.changedPaths.size || this.metadataPaths.size)) {
+      const wiki = this.wiki;
+      const changes = [...this.changedPaths.values()];
+      const metadata = [...this.metadataPaths];
+      this.changedPaths.clear();
+      this.metadataPaths.clear();
+      try {
+        if (changes.length) {
+          for (const course of await wiki.refreshPaths(changes)) affected.add(course);
+        }
+        for (const course of wiki.refreshLinks(metadata)) affected.add(course);
+      } catch (error) {
+        new Notice(`Course Wiki indexing failed: ${errorMessage(error)}`);
+      }
+    }
+    if (!this.disposed) this.updateSidebars(affected);
+  }
+
+  queueHealth<T>(check: () => Promise<T>) {
+    const result = this.healthQueue.then(check);
+    this.healthQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  updateSidebars(affected?: ReadonlySet<string>) {
     for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
-      if (leaf.view instanceof Sidebar) void leaf.view.refreshHealth();
+      if (leaf.view instanceof Sidebar) void leaf.view.refreshHealth(affected);
     }
   }
 
@@ -236,7 +283,7 @@ export default class CourseWikiPlugin extends Plugin {
 
   async verify(course: string) {
     try {
-      await this.wiki.refresh();
+      await this.flushChanges();
       const report = await this.wiki.verify(course);
       await this.openSidebar();
       for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
@@ -251,8 +298,9 @@ export default class CourseWikiPlugin extends Plugin {
     const controller = new AbortController();
     this.compiling.set(course, controller);
     const progress = new Notice(`Compiling ${course}…`, 0);
-    this.updateSidebars();
+    this.updateSidebars(new Set());
     try {
+      await this.flushChanges();
       const compiler = new LlmCompiler(this.wiki, { ...this.settings.llm }, requestChat);
       const result = await compiler.compile(course, path => progress.setMessage(`Compiling ${path}…`), controller.signal);
       new Notice(`Course Wiki: ${result.compiled.length} compiled, ${result.removed.length} removed, ${result.failed.length} failed. See Coverage.md.`);
@@ -261,7 +309,7 @@ export default class CourseWikiPlugin extends Plugin {
     } finally {
       progress.hide();
       this.compiling.delete(course);
-      this.updateSidebars();
+      this.updateSidebars(new Set([course]));
     }
   }
 }

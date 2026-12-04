@@ -21,7 +21,10 @@ export class Sidebar extends ItemView {
   private format?: HTMLSelectElement;
   private configPanel?: HTMLElement;
   private configKind?: "stdio" | "http";
-  private healthGeneration = 0;
+  private readonly health = new Map<string, Report>();
+  private readonly pendingHealth = new Set<string>();
+  private healthWiki?: CourseWiki;
+  private healthRefresh?: Promise<void>;
   private searchTimer?: number;
   private events?: AbortController;
 
@@ -73,7 +76,9 @@ export class Sidebar extends ItemView {
   }
 
   async onClose() {
-    this.healthGeneration++;
+    this.health.clear();
+    this.pendingHealth.clear();
+    this.healthWiki = undefined;
     window.clearTimeout(this.searchTimer);
     this.events?.abort();
     this.contentEl.empty();
@@ -127,9 +132,8 @@ export class Sidebar extends ItemView {
     } catch (error) { this.results.createEl("p", { text: errorMessage(error) }); }
   }
 
-  async refreshHealth() {
-    if (!this.events || this.events.signal.aborted) return;
-    const generation = ++this.healthGeneration;
+  refreshHealth(affected?: ReadonlySet<string>) {
+    if (!this.events || this.events.signal.aborted) return Promise.resolve();
     const url = this.owner.mcpUrl;
     if (this.toggle && this.restart) {
       this.status.setText(this.owner.mcpError || url || "MCP stopped");
@@ -137,16 +141,39 @@ export class Sidebar extends ItemView {
       this.restart.disabled = !url;
     }
     const wiki = this.owner.wiki;
+    const courses = wiki.courseIds();
+    if (wiki !== this.healthWiki) {
+      this.healthWiki = wiki;
+      this.health.clear();
+      this.pendingHealth.clear();
+    }
+    for (const course of this.health.keys()) if (!courses.includes(course)) this.health.delete(course);
+    for (const course of courses) {
+      if (!affected || affected.has(course) || !this.health.has(course)) this.pendingHealth.add(course);
+    }
+    return this.healthRefresh ??= this.loadHealth().finally(() => { this.healthRefresh = undefined; });
+  }
+
+  private async loadHealth() {
+    const signal = this.events?.signal;
     try {
-      const health = await Promise.all(wiki.list().map(item => wiki.verify(item.course)));
-      if (generation !== this.healthGeneration) return;
+      while (this.pendingHealth.size && !signal?.aborted) {
+        const wiki = this.owner.wiki;
+        const [course] = this.pendingHealth;
+        this.pendingHealth.delete(course);
+        const report = await this.owner.queueHealth(async () =>
+          !signal?.aborted && wiki === this.owner.wiki && wiki.courseIds().includes(course) ? wiki.verify(course) : undefined);
+        if (report && !signal?.aborted && wiki === this.healthWiki && wiki.courseIds().includes(course)) this.health.set(course, report);
+      }
+      if (signal?.aborted) return;
+      const health = this.owner.wiki.courseIds().flatMap(course => this.health.get(course) ?? []);
       this.courses.empty();
       if (!health.length) this.courses.createEl("p", { text: "No courses indexed" });
       for (const item of health) {
         const card = this.courses.createDiv({ cls: "course-wiki-panel" });
-        card.createEl("h4", { text: item.course });
+        card.createEl("h4", { text: item.display_name });
         card.createDiv({ text: `${item.notes} notes · ${item.concept_pages} concepts` });
-        card.createDiv({ text: `${item.uncovered_sources.length} uncovered · ${item.stale_pages.length} stale · ${item.broken_links.length} broken links` });
+        card.createDiv({ text: `${item.uncovered_sources.length} uncovered · ${item.source_changed.length} source changes · ${item.page_edited.length} edited pages · ${item.broken_links.length} broken links` });
         const actions = card.createDiv({ cls: "course-wiki-actions" });
         this.button(actions, "Check wiki", () => this.owner.verify(item.course));
         const compiling = this.owner.compiling.has(item.course);
@@ -156,7 +183,7 @@ export class Sidebar extends ItemView {
       }
       this.search();
     } catch (error) {
-      if (generation === this.healthGeneration) {
+      if (!signal?.aborted) {
         this.courses.empty();
         this.courses.createEl("p", { text: errorMessage(error) });
       }
@@ -165,12 +192,12 @@ export class Sidebar extends ItemView {
 
   showReport(report: Report) {
     this.report.empty();
-    this.report.createEl("h3", { text: report.course });
+    this.report.createEl("h3", { text: report.display_name });
     if (report.state_error) this.report.createEl("p", { text: report.state_error });
     if (!report.index_path) this.report.createEl("p", { text: "Wiki Index is missing" });
     const sections: [string, string[]][] = [
       ["Broken links", report.broken_links.map(link => `${link.source}:${link.line} · ${link.target}`)],
-      ["Orphan concepts", report.orphan_pages], ["Stale pages", report.stale_pages], ["Uncovered sources", report.uncovered_sources],
+      ["Orphan concepts", report.orphan_pages], ["Pages with changed sources", report.source_changed], ["Manually edited pages", report.page_edited], ["Uncovered sources", report.uncovered_sources],
     ];
     for (const [title, paths] of sections) {
       const details = this.report.createEl("details");

@@ -1,7 +1,10 @@
 import { abortAfter, checkAbort } from "./abort.ts";
+import { decode, hash } from "./bytes.ts";
+import { normalizeWikiLinkPaths } from "./markdown-parser.ts";
+import { assertPageVersion, pageVersion } from "./page-version.ts";
 import { basename } from "./vault-path.ts";
 import type { CourseWiki } from "./course-wiki.ts";
-import { indexTitle, isSource, removedSourceMarker, type Note } from "./vault-scanner.ts";
+import { indexTitle, isSource, removedSourceMarker, type Note, type WikiState } from "./vault-scanner.ts";
 
 export interface LlmSettings {
   baseUrl: string;
@@ -21,7 +24,7 @@ const generated = "Compiled/";
 const automaticMarker = "<!-- course-wiki:generated -->";
 
 function pageName(source: Note) {
-  return `${generated}${source.path.split("/").slice(1).join("/")}`;
+  return `${generated}${source.path.slice(source.course.length + 1)}`;
 }
 
 function sourceLink(path: string, heading?: string | null) {
@@ -61,12 +64,37 @@ function sourceChunks(lines: string[]) {
   return chunks;
 }
 
+function markerRange(text: string) {
+  const markers = [...text.matchAll(/^<!-- course-wiki:(?:start|end) -->\r?$/gm)];
+  if (!markers.length) return undefined;
+  const [start, end] = markers;
+  if (markers.length !== 2 || !start[0].startsWith(startMarker) || !end[0].startsWith(endMarker)) {
+    throw new Error("Managed block markers need manual review");
+  }
+  return { start: start.index, end: end.index + endMarker.length };
+}
+
 function section(text: string, fallbackTitle: string, generatedContent: string) {
-  const body = `${startMarker}\n${generatedContent}\n${endMarker}`;
-  const start = text.indexOf(startMarker);
-  const end = text.indexOf(endMarker, start + startMarker.length);
-  if (start >= 0 && end >= 0) return text.slice(0, start) + body + text.slice(end + endMarker.length);
-  return `${text.trimEnd() || "# " + fallbackTitle}\n\n${body}\n`;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const generatedText = normalizeWikiLinkPaths(generatedContent).replace(/\r?\n/g, eol);
+  if (markerRange(generatedText)) throw new Error("Generated content contains reserved managed block markers");
+  const body = [startMarker, generatedText, endMarker].join(eol);
+  const range = markerRange(text);
+  const prefix = text || "# " + fallbackTitle;
+  const content = range ? text.slice(0, range.start) + body + text.slice(range.end) :
+    prefix + (prefix.endsWith(eol) ? eol : eol + eol) + body + eol;
+  return { content, managedHash: hash(body) };
+}
+
+function generatedBase(text: string | null, path: string, title: string, stored?: WikiState["pages"][string]) {
+  if (text === null) return `# ${title}\n${automaticMarker}\n`;
+  const range = markerRange(text);
+  if (stored?.managed_hash && range && hash(text.slice(range.start, range.end)) === stored.managed_hash) return text;
+  const generatedPage = text.split(/\r?\n/).includes(automaticMarker);
+  if (!stored?.managed_hash && generatedPage && stored?.hash === hash(text)) {
+    return `# ${title}\n${automaticMarker}\n`;
+  }
+  throw new Error(`Manual review required for ${path}. The generated page has untracked edits or altered managed content.`);
 }
 
 export class LlmCompiler {
@@ -84,7 +112,7 @@ export class LlmCompiler {
     checkAbort(signal);
     if (!compilerReady(this.settings)) throw new Error("Configure the LLM API URL, API key and model first");
     const url = endpoint(this.settings.baseUrl.trim());
-    await this.wiki.refresh();
+    await this.wiki.refreshExternal();
     const course = this.wiki.findCourse(courseName);
     const changes = this.wiki.changes(courseName);
     const sources = course.notes.filter(isSource).sort((a, b) => Number(b.role === "lecture") - Number(a.role === "lecture"));
@@ -94,19 +122,39 @@ export class LlmCompiler {
     const removed: string[] = [];
     const failed: { path: string; reason: string }[] = [];
     const changed = new Set([...changes.added, ...changes.modified]);
-    const stale = new Set(changes.stale);
+    const sourceChanged = new Set(changes.source_changed);
+    const pageEdited = new Set(changes.page_edited);
     const deleted = new Set(changes.deleted);
+    const failure = (path: string, error: unknown) => {
+      failed.push({ path, reason: error instanceof Error ? error.message : String(error) });
+    };
+    const snapshot = async (path: string, note?: Note) => {
+      const buffer = await this.wiki.scanner.readFile(path);
+      const expected = note?.content_hash ?? null;
+      assertPageVersion(path, pageVersion(buffer), expected);
+      return { text: buffer ? decode(buffer) : "", expected };
+    };
+    const save = async (name: string, next: ReturnType<typeof section>, expected: string | null, citations?: { path: string; content_hash: string }[]) => {
+      checkAbort(signal);
+      await this.wiki.writePage(courseName, name, next.content, citations, expected, { preserveContent: true, managedHash: next.managedHash });
+    };
+    let providerUnavailable = false;
     for (const note of sources) {
       checkAbort(signal);
       const name = pageName(note);
-      const existing = byPath.get(relative + name);
-      if (!changed.has(note.path) && !stale.has(relative + name) && (existing || !course.state.pages[relative + name])) continue;
+      const path = relative + name;
+      const existing = byPath.get(path);
+      const stored = course.state.pages[path];
+      const rebuild = changed.has(note.path) || sourceChanged.has(path) || (!existing && stored);
+      if (!rebuild && !pageEdited.has(path)) continue;
       try {
-        if (existing && !existing.parsed.lines.includes(automaticMarker)) throw new Error("A manually authored page occupies the output path");
-        onProgress(note.path);
+        const { text, expected } = await snapshot(path, existing);
         const title = basename(note.path).replace(/\.md$/i, "");
+        const base = generatedBase(expected === null ? null : text, path, title, stored);
+        if (!rebuild || providerUnavailable) continue;
+        onProgress(note.path);
         const related = sources.filter(item => item.path !== note.path && /(quiz|revision|cheatsheet)/.test(item.role) &&
-          sharedWeek(note.path, item.path)).map(item => sourceLink(item.path));
+          sharedWeek(note.path.slice(courseName.length + 1), item.path.slice(courseName.length + 1))).map(item => sourceLink(item.path));
         const tables = note.parsed.tables.map(table =>
           `- ${sourceLink(note.path, table.heading)} · lines ${table.line_start}–${table.line_end} · ${table.headers.join(" | ")}`);
         const summaries: string[] = [];
@@ -116,56 +164,76 @@ export class LlmCompiler {
           summaries.push(`### Source lines ${chunk.start}–${chunk.end}\n\n${summary}`);
         }
         const content = [
-          `# ${title}\n${automaticMarker}\n\nSource: ${sourceLink(note.path)} (${note.role})`,
+          `Source: ${sourceLink(note.path)} (${note.role})`,
           ...summaries,
           ...(tables.length ? [`## Complete source tables\n\n${tables.join("\n")}`] : []),
           ...(related.length ? [`## Related quiz and revision notes\n\n- ${related.join("\n- ")}`] : []),
-        ].join("\n\n") + "\n";
-        checkAbort(signal);
-        await this.wiki.writePage(courseName, name, content, [{ path: note.path, content_hash: note.content_hash }]);
+        ].join("\n\n");
+        await save(name, section(base, title, content), expected, [{ path: note.path, content_hash: note.content_hash }]);
         compiled.push(note.path);
       } catch (error) {
         checkAbort(signal);
-        failed.push({ path: note.path, reason: error instanceof Error ? error.message : String(error) });
-        if (error instanceof ProviderError) break;
+        failure(path, error);
+        if (error instanceof ProviderError) providerUnavailable = true;
       }
     }
     checkAbort(signal);
-    for (const path of changes.stale) {
+    for (const path of changes.source_changed) {
       checkAbort(signal);
       const page = byPath.get(path);
       const stored = course.state.pages[path];
-      if (!page?.parsed.lines.includes(automaticMarker) || !path.startsWith(relative + generated)) continue;
-      if (!Object.keys(stored.sources).some(source => deleted.has(source))) continue;
-      await this.wiki.writePage(courseName, path.slice(relative.length), `# Source removed\n${automaticMarker}\n${removedSourceMarker}\n\nThe original source is no longer in this course.\n`, []);
-      removed.push(path);
+      if (!page || !path.startsWith(relative + generated) || !Object.keys(stored.sources).some(source => deleted.has(source))) continue;
+      try {
+        const { text, expected } = await snapshot(path, page);
+        const base = generatedBase(text, path, "Source removed", stored);
+        await save(path.slice(relative.length), section(base, "Source removed", `${removedSourceMarker}\n\nThe original source is no longer in this course.`), expected, []);
+        removed.push(path);
+      } catch (error) {
+        checkAbort(signal);
+        failure(path, error);
+      }
     }
     checkAbort(signal);
     const updated = this.wiki.findCourse(courseName);
     const title = indexTitle(courseName);
     const indexPath = `${title}.md`;
     const pages = updated.notes.filter(note => note.role === "wiki" && note.path !== relative + indexPath &&
-      note.path !== relative + "Coverage.md" && !removed.includes(note.path) &&
-      !note.parsed.lines.includes(removedSourceMarker));
-    const index = updated.notes.find(note => note.path === relative + indexPath)?.parsed.lines.join("\n") ?? "";
-    if (pages.length || index) {
-      await this.wiki.writePage(courseName, indexPath, section(index, title, pages.map(note => `- ${sourceLink(note.path)}`).join("\n")));
+      note.path !== relative + "Coverage.md" && !note.parsed.lines.includes(removedSourceMarker));
+    const updateSection = async (name: string, title: string, body: string) => {
+      const path = relative + name;
+      try {
+        const { text, expected } = await snapshot(path, updated.notes.find(note => note.path === path));
+        const stored = updated.state.pages[path];
+        const range = markerRange(text);
+        if (stored?.managed_hash ? !range || hash(text.slice(range.start, range.end)) !== stored.managed_hash :
+          range && stored?.hash !== expected) {
+          throw new Error("Manual review required. The managed block has been edited.");
+        }
+        await save(name, section(text, title, body), expected);
+      } catch (error) {
+        checkAbort(signal);
+        failure(path, error);
+      }
+    };
+    if (pages.length || byPath.has(relative + indexPath)) {
+      await updateSection(indexPath, title, pages.map(note => `- ${sourceLink(note.path)}`).join("\n"));
     }
     const health = await this.wiki.verify(courseName);
-    const coverage = updated.notes.find(note => note.path === relative + "Coverage.md")?.parsed.lines.join("\n") ?? "";
     const pending = this.wiki.changes(courseName);
     const report = [
       "## Sources with a Wiki concept link or current citation",
       ...sources.filter(note => !health.uncovered_sources.includes(note.path)).map(note => `- ${sourceLink(note.path)}`),
       "## Uncovered sources", ...health.uncovered_sources.map(path => `- ${sourceLink(path)}`),
-      "## Pending changes and stale pages",
-      ...[...new Set([...pending.added, ...pending.modified, ...pending.stale])].map(path => `- ${sourceLink(path)}`),
+      "## Pending source changes",
+      ...[...new Set([...pending.added, ...pending.modified, ...pending.source_changed])].map(path => `- ${sourceLink(path)}`),
+      "## Wiki pages edited since their last recorded write",
+      ...pending.page_edited.filter(path => path !== relative + "Coverage.md").map(path => `- ${sourceLink(path)}`),
       ...pending.deleted.map(path => `- Deleted source: ${path}`),
-      ...failed.map(item => `- Compilation failed for ${sourceLink(item.path)}: ${item.reason.replace(/[<>]/g, "")}`),
+      ...failed.map(item => `- Needs review for ${sourceLink(item.path)}: ${item.reason.replace(/[<>]/g, "")}`),
       ...removed.map(path => `- Removed unsupported claims from ${sourceLink(path)}`),
     ].join("\n");
     checkAbort(signal);
-    await this.wiki.writePage(courseName, "Coverage.md", section(coverage, "Coverage", report));
+    await updateSection("Coverage.md", "Coverage", report);
     return { compiled, removed, failed, health: await this.wiki.verify(courseName) };
   }
 
