@@ -31,7 +31,7 @@ export default class CourseWikiPlugin extends Plugin {
   get mcpUrl() { return this.server?.url; }
 
   async onload() {
-    const { vault } = this.app;
+    const { vault, fileManager } = this.app;
     const adapter = vault.adapter;
     const data = await this.loadData() as Partial<WikiSettings> | null;
     if (this.disposed) return;
@@ -39,7 +39,7 @@ export default class CourseWikiPlugin extends Plugin {
     if (Platform.isDesktopApp && adapter instanceof FileSystemAdapter) {
       this.root = adapter.getBasePath();
     }
-    this.store = new ObsidianVaultStore(vault);
+    this.store = new ObsidianVaultStore(vault, fileManager);
     this.wiki = this.createWiki();
     if (this.desktopMcp) {
       const status = this.addStatusBarItem();

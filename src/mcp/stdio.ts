@@ -1,7 +1,3 @@
-import { createInterface } from "node:readline";
-import { once } from "node:events";
-import { resolve } from "node:path";
-import { parseArgs } from "node:util";
 import { CourseWiki } from "../core/course-wiki.ts";
 import { hash } from "../core/bytes.ts";
 import { requestHttp, readHeader, readHttpJson } from "../node/http-client.ts";
@@ -9,6 +5,18 @@ import { defaultConfigDir, readLocalSettings } from "../node/settings.ts";
 import { NodeVaultStore } from "../node/vault-store.ts";
 import { bridgeRoot, defaultPort, pathHeader, validPort } from "./config.ts";
 import { errorMessage, Protocol, rpcError } from "./protocol.ts";
+
+async function loadStdioRuntime() {
+  try {
+    const readline = await import("node:readline");
+    const events = await import("node:events");
+    const path = await import("node:path");
+    const util = await import("node:util");
+    return { readline, events: events.EventEmitter, path, util };
+  } catch {
+    return null;
+  }
+}
 
 async function detectBridge(port: number, allowedVaults: Set<string>, token: string) {
   const url = new URL(`http://127.0.0.1:${port}/mcp`);
@@ -48,7 +56,9 @@ async function detectBridge(port: number, allowedVaults: Set<string>, token: str
 }
 
 async function run() {
-  const { values } = parseArgs({ options: {
+  const runtime = await loadStdioRuntime();
+  if (!runtime) throw new Error("Course Wiki stdio MCP requires Node.js");
+  const { values } = runtime.util.parseArgs({ options: {
     vault: { type: "string" }, port: { type: "string" }, "standalone": { type: "boolean" },
     "config-dir": { type: "string" }, "allow-write": { type: "boolean" },
     exclude: { type: "string", multiple: true }, help: { type: "boolean" },
@@ -66,12 +76,12 @@ async function run() {
   if (typeof port !== "number" || !validPort(port)) throw new Error("Invalid --port");
   // Obsidian exposes the adapter path. Accept that spelling and the canonical
   // path so the bridge still supports a vault passed through a symlink.
-  const vaultHashes = new Set([root, resolve(values.vault)].map(path => hash(bridgeRoot(path, process.platform === "win32"))));
+  const vaultHashes = new Set([root, runtime.path.resolve(values.vault)].map(path => hash(bridgeRoot(path, process.platform === "win32"))));
   const bridge = values.standalone ? null : await detectBridge(port, vaultHashes, process.env.COURSE_WIKI_TOKEN ?? "");
   const exclusions = values.exclude ?? settings.exclusions;
   const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions, undefined, configDir), () => Boolean(values["allow-write"]));
   const handle = bridge ?? ((message: unknown) => protocol!.handle(message));
-  const input = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
+  const input = runtime.readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   for await (const line of input) {
     if (!line.trim()) continue;
     let message: unknown;
@@ -89,7 +99,7 @@ async function run() {
         if (typeof id === "string" || typeof id === "number") reply = rpcError(id, -32000, errorMessage(error));
       }
     }
-    if (reply !== undefined && !process.stdout.write(JSON.stringify(reply) + "\n")) await once(process.stdout, "drain");
+    if (reply !== undefined && !process.stdout.write(JSON.stringify(reply) + "\n")) await runtime.events.once(process.stdout, "drain");
   }
 }
 

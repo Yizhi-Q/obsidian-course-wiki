@@ -223,6 +223,7 @@ function fixtureApp(desktop = false) {
   class Plugin {
     readonly app = {
       vault, workspace,
+      fileManager: { trashFile: async (file: TFile) => { files.delete(file.path); } },
       metadataCache: { on() {}, getFileCache: () => null, getFirstLinkpathDest: () => null },
     };
     async loadData() {

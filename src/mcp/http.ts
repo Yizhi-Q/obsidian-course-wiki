@@ -1,12 +1,53 @@
-import { timingSafeEqual } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { clearTimeout as clearDeadline, setTimeout as startDeadline } from "node:timers";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { Protocol, errorMessage, protocolVersions, rpcError } from "./protocol.ts";
 
 import { pathHeader, validPort } from "./config.ts";
 
+interface HttpRuntime {
+  timingSafeEqual: typeof import("node:crypto").timingSafeEqual;
+  createServer: typeof import("node:http").createServer;
+  setTimeout: typeof import("node:timers").setTimeout;
+  clearTimeout: typeof import("node:timers").clearTimeout;
+}
+
+let cachedRuntime: Promise<HttpRuntime | null> | undefined;
+
+function loadHttpRuntime() {
+  return cachedRuntime ??= (async (): Promise<HttpRuntime | null> => {
+    if (typeof require === "function") {
+      try {
+        const crypto = require("node:crypto") as typeof import("node:crypto");
+        const http = require("node:http") as typeof import("node:http");
+        const timers = require("node:timers") as typeof import("node:timers");
+        return {
+          timingSafeEqual: crypto.timingSafeEqual,
+          createServer: http.createServer,
+          setTimeout: timers.setTimeout,
+          clearTimeout: timers.clearTimeout,
+        };
+      } catch {
+        // Fall through to dynamic ESM import for Node ESM test runners.
+      }
+    }
+    try {
+      const crypto = await import("node:crypto");
+      const http = await import("node:http");
+      const timers = await import("node:timers");
+      return {
+        timingSafeEqual: crypto.timingSafeEqual,
+        createServer: http.createServer,
+        setTimeout: timers.setTimeout,
+        clearTimeout: timers.clearTimeout,
+      };
+    } catch {
+      return null;
+    }
+  })();
+}
+
 export class HttpMcp {
-  private server?: ReturnType<typeof createServer>;
+  private server?: Server;
+  private runtime?: HttpRuntime;
   private endpoint?: string;
 
   get url() { return this.endpoint; }
@@ -22,8 +63,11 @@ export class HttpMcp {
   async start(port: number, token = "") {
     if (this.server) return;
     if (port !== 0 && !validPort(port)) throw new Error("MCP port must be between 1 and 65535");
-    const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (request, response) => {
-      void this.serve(request, response, token).catch(error => {
+    const runtime = await loadHttpRuntime();
+    if (!runtime) throw new Error("Local HTTP MCP server requires desktop Node.js");
+    this.runtime = runtime;
+    const server = runtime.createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (request, response) => {
+      void this.serve(request, response, token, runtime).catch(error => {
         if (response.writableEnded || response.destroyed) return;
         send(response, 500, rpcError(null, -32603, errorMessage(error)));
       });
@@ -52,14 +96,15 @@ export class HttpMcp {
 
   async stop() {
     const server = this.server;
+    const runtime = this.runtime;
     this.endpoint = undefined;
     this.server = undefined;
     if (!server) return;
     await new Promise<void>((resolve, reject) => {
-      const deadline = startDeadline(() => server.closeAllConnections(), 3000);
-      deadline.unref();
+      const deadline = runtime?.setTimeout(() => server.closeAllConnections(), 3000);
+      deadline?.unref();
       server.close(error => {
-        clearDeadline(deadline);
+        if (deadline) runtime?.clearTimeout(deadline);
         if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
         else resolve();
       });
@@ -67,7 +112,7 @@ export class HttpMcp {
     });
   }
 
-  private async serve(request: IncomingMessage, response: ServerResponse, token: string) {
+  private async serve(request: IncomingMessage, response: ServerResponse, token: string, runtime: HttpRuntime) {
     const address = request.socket.localPort;
     const hosts = [`127.0.0.1:${address}`, `localhost:${address}`];
     const origins = hosts.map(host => `http://${host}`);
@@ -82,7 +127,7 @@ export class HttpMcp {
     if (token) {
       const provided = Buffer.from(request.headers.authorization ?? "");
       const expected = Buffer.from(`Bearer ${token}`);
-      if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+      if (provided.length !== expected.length || !runtime.timingSafeEqual(provided, expected)) {
         response.setHeader("WWW-Authenticate", "Bearer");
         send(response, 401, rpcError(null, -32000, "Bearer token required"));
         return;

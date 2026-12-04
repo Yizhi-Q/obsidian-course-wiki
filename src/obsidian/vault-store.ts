@@ -1,4 +1,4 @@
-import { TFile, type DataAdapter, type Vault } from "obsidian";
+import { TFile, type DataAdapter, type FileManager, type Vault } from "obsidian";
 import { dirname, relativePath, safeParts } from "../core/vault-path.ts";
 import type { VaultEntry, VaultStore } from "../core/vault-store.ts";
 
@@ -16,7 +16,7 @@ export class ObsidianVaultStore implements VaultStore {
   private readonly adapter: DataAdapter;
   private readonly held: Set<string>;
 
-  constructor(private readonly vault: Vault) {
+  constructor(private readonly vault: Vault, private readonly fileManager: FileManager) {
     this.name = vault.getName();
     this.adapter = vault.adapter;
     this.held = locks.get(vault) ?? new Set();
@@ -142,6 +142,6 @@ export class ObsidianVaultStore implements VaultStore {
     if (!(await this.checkedFile(path))) return;
     const file = this.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) throw new Error(`Vault file is not ready: ${path}`);
-    await this.vault.delete(file);
+    await this.fileManager.trashFile(file);
   }
 }

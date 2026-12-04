@@ -1,4 +1,4 @@
-import { request, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders } from "node:http";
 
 interface RequestOptions {
   method: string;
@@ -7,9 +7,23 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-export function requestHttp(url: URL, { method, headers, body, signal }: RequestOptions) {
+let cachedHttp: Promise<typeof import("node:http") | null> | undefined;
+
+function loadHttp() {
+  return cachedHttp ??= (async (): Promise<typeof import("node:http") | null> => {
+    try {
+      return await import("node:http");
+    } catch {
+      return null;
+    }
+  })();
+}
+
+export async function requestHttp(url: URL, { method, headers, body, signal }: RequestOptions) {
+  const http = await loadHttp();
+  if (!http) throw new Error("Node.js HTTP client is unavailable");
   return new Promise<IncomingMessage>((resolve, reject) => {
-    const req = request(url, {
+    const req = http.request(url, {
       method, signal, agent: false,
       headers: body === undefined ? headers : { ...headers, "Content-Length": Buffer.byteLength(body) },
     }, response => {

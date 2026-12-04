@@ -27,7 +27,7 @@ Requires Obsidian 1.8.0 or newer on a supported platform.
 
 ### BRAT
 
-Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.2.1`, and enable **Course Wiki**.
+Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.2.2`, and enable **Course Wiki**.
 
 ### Manual installation
 
