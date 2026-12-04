@@ -1,7 +1,7 @@
 import { Editor, FileSystemAdapter, MarkdownView, Notice, parseLinktext, Platform, Plugin, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
 import { CourseWiki } from "../core/course-wiki.ts";
 import { compilerReady, LlmCompiler } from "../core/llm-compiler.ts";
-import type { SearchHit } from "../core/search-engine.ts";
+import type { CitationLocation, SearchInput } from "../core/search-engine.ts";
 import { hash } from "../core/bytes.ts";
 import type { VaultChange } from "../core/vault-scanner.ts";
 import { vaultPath } from "../core/vault-path.ts";
@@ -13,6 +13,7 @@ import { requestChat } from "./chat-request.ts";
 import { loadHttpRuntime } from "./desktop-http.ts";
 import { ObsidianVaultStore } from "./vault-store.ts";
 import { Sidebar, sidebarType } from "./sidebar-view.ts";
+import { testMcp } from "../mcp/self-test.ts";
 
 export default class CourseWikiPlugin extends Plugin {
   declare settings: WikiSettings;
@@ -79,9 +80,17 @@ export default class CourseWikiPlugin extends Plugin {
       this.registerEvent(this.app.metadataCache.on("resolved", () => {
         if (this.metadataPaths.size) this.scheduleRefresh();
       }));
+      this.registerEvent(this.app.workspace.on("file-open", () => {
+        for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
+          if (leaf.view instanceof Sidebar) leaf.view.followActiveCourse();
+        }
+      }));
     });
     this.addSettingTab(new WikiSettingTab(this.app, this));
     this.addCommand({ id: "open-sidebar", name: "Open sidebar", callback: () => { void this.openSidebar(); } });
+    this.addCommand({ id: "focus-course-search", name: "Focus course search", callback: () => {
+      void this.openSidebar().then(view => view?.focusSearch()).catch(error => new Notice(errorMessage(error)));
+    } });
     this.addCommand({ id: "rebuild-index", name: "Rebuild index", callback: () => { void this.rebuild(); } });
     if (this.desktopMcp) {
       this.addCommand({ id: "toggle-mcp", name: "Start or stop MCP server", callback: () => { void this.toggleServer(); } });
@@ -132,7 +141,7 @@ export default class CourseWikiPlugin extends Plugin {
     }, this.app.vault.configDir, this.settings.courseFolders);
   }
 
-  private activeCourse() {
+  activeCourse() {
     const path = this.app.workspace.getActiveFile()?.path;
     return path ? this.wiki.activeCourse(path) : undefined;
   }
@@ -256,6 +265,14 @@ export default class CourseWikiPlugin extends Plugin {
       await leaf.setViewState({ type: sidebarType, active: true });
     }
     await this.app.workspace.revealLeaf(leaf);
+    return leaf.view instanceof Sidebar ? leaf.view : undefined;
+  }
+
+  openSettings() {
+    const { setting } = this.app as typeof this.app & { setting?: { open(): void; openTabById(id: string): void } };
+    if (!setting) { new Notice(`Open settings and select ${this.manifest.name}`); return; }
+    setting.open();
+    setting.openTabById(this.manifest.id);
   }
 
   formatConfig(kind: "stdio" | "http", format: McpConfigFormat = "json") {
@@ -263,17 +280,42 @@ export default class CourseWikiPlugin extends Plugin {
     return mcpConfig(this.settings, this.root, kind, format, this.app.vault.configDir);
   }
 
-  async jump(hit: SearchHit) {
-    const file = this.app.vault.getAbstractFileByPath(hit.path);
+  async testMcp() {
+    const { root, mcpUrl } = this;
+    if (!Platform.isDesktop || !root || !mcpUrl) throw new Error("Start the local MCP server first");
+    const vaultHash = hash(bridgeRoot(root, Platform.isWin));
+    const runtime = await loadHttpRuntime();
+    return testMcp(mcpUrl, vaultHash, runtime.probeRequest(mcpUrl, this.settings.token));
+  }
+
+  async jump(path: string, location: CitationLocation, search?: SearchInput) {
+    const wiki = this.wiki;
+    const current = await wiki.scanner.readFile(path);
+    if (!current) { new Notice("Source note has moved or been deleted"); return; }
+    if (hash(current) !== location.content_hash) {
+      const affected = await wiki.refreshPaths([{ path }]);
+      if (wiki !== this.wiki) { new Notice("Course settings changed. Search again."); return; }
+      this.updateSidebars(affected);
+      const hits = search ? wiki.search({ ...search, path, limit: 100 }) : undefined;
+      const next = hits ? hits.find(hit => hit.heading === location.heading) ?? hits[0] : wiki.sourceLocation(path, location.heading, location.block);
+      if (!next) { new Notice("The note changed and the match is no longer available. Search again."); return; }
+      location = next;
+      new Notice("Source changed. Opened the latest indexed location.");
+    }
+    await this.openNote(path, location.line_start, location.line_end);
+  }
+
+  async openNote(path: string, start?: number, end = start) {
+    const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) { new Notice("Source note has moved or been deleted"); return; }
     try {
       const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit) ?? this.app.workspace.getLeaf("tab");
-      await leaf.openFile(file, { active: true, state: { mode: "source" }, eState: { line: hit.line_start - 1 } });
-      if (leaf.view instanceof MarkdownView) {
+      await leaf.openFile(file, start === undefined ? { active: true } : { active: true, state: { mode: "source" }, eState: { line: start - 1 } });
+      if (start !== undefined && leaf.view instanceof MarkdownView) {
         const editor: Editor | undefined = leaf.view.editor;
         if (editor) {
-          const from = { line: Math.min(hit.line_start - 1, editor.lastLine()), ch: 0 };
-          const last = Math.min(hit.line_end - 1, editor.lastLine());
+          const from = { line: Math.min(start - 1, editor.lastLine()), ch: 0 };
+          const last = Math.min((end ?? start) - 1, editor.lastLine());
           editor.setSelection(from, { line: last, ch: editor.getLine(last).length });
           editor.scrollIntoView({ from, to: from }, true);
         }
@@ -294,7 +336,7 @@ export default class CourseWikiPlugin extends Plugin {
 
   async compile(course: string) {
     if (this.compiling.has(course)) return;
-    if (!compilerReady(this.settings.llm)) { new Notice("Configure the Course Wiki LLM endpoint, key and model"); return; }
+    if (!compilerReady(this.settings.llm)) { this.openSettings(); return; }
     const controller = new AbortController();
     this.compiling.set(course, controller);
     const progress = new Notice(`Compiling ${course}…`, 0);

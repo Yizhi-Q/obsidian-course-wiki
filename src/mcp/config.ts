@@ -10,6 +10,10 @@ export function validPort(port: number) {
 }
 
 export const defaultNodeCommand = "node";
+export const missingStdioEntry = (entry: string) => {
+  const path = entry.trim().replaceAll("\\", "/");
+  return !path || /^(?:[a-z]:)?\/path\/to\/course-wiki-mcp\.mjs$/i.test(path);
+};
 export type McpConfigFormat = "json" | "codex" | "antigravity";
 
 export interface McpConfigSettings {
@@ -23,7 +27,7 @@ export function mcpConfig(settings: McpConfigSettings, root: string, kind: "stdi
   const url = `http://127.0.0.1:${settings.port}/mcp`;
   const command = settings.nodeCommand || defaultNodeCommand;
   const windows = /^(?:[a-z]:[\\/]|[\\]{2})/i.test(root);
-  const entry = settings.stdioEntry || (windows ? "C:\\path\\to\\course-wiki-mcp.mjs" : "/path/to/course-wiki-mcp.mjs");
+  const entry = missingStdioEntry(settings.stdioEntry) ? (windows ? "C:\\path\\to\\course-wiki-mcp.mjs" : "/path/to/course-wiki-mcp.mjs") : settings.stdioEntry;
   const args = [entry, "--vault", root, "--port", String(settings.port)];
   if (configDir) args.push("--config-dir", configDir);
   if (format === "codex") {

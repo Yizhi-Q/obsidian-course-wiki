@@ -5,7 +5,7 @@ import { prompts, promptText } from "./prompts.ts";
 import type { SearchInput } from "../core/search-engine.ts";
 import type { Citation } from "../core/wiki-manager.ts";
 
-export const serverInfo = { name: manifest.id, version: manifest.version };
+export const serverInfo: { name: string; version: string } = { name: manifest.id, version: manifest.version };
 export const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 type ObjectValue = Record<string, unknown>;
@@ -14,26 +14,29 @@ type Schema = { anyOf: Schema[] } | { type: "string" | "integer" | "array" | "ob
 
 const string = { type: "string", maxLength: 8192 } as const;
 const integer = { type: "integer", minimum: 1 } as const;
+const offset = { type: "integer", minimum: 0 } as const;
 const paramsSchema = (properties: Record<string, Schema>, required: string[] = []): Schema =>
   ({ type: "object", properties, required, additionalProperties: false });
-const evidence = { evidence_id: string, path: string };
+const evidence = { evidence_id: string, path: string, content_hash: { ...string, maxLength: 64 } };
 
 export const tools = [
   { name: "wiki_list_courses", description: "List courses, index size and change counts.", inputSchema: paramsSchema({}) },
   { name: "wiki_scan_changes", description: "Compare original sources and report source_changed and page_edited separately.", inputSchema: paramsSchema({ course: string }) },
   { name: "wiki_search", description: "Search course evidence. exact uses case-sensitive literal source text. table hits expose table_index.", inputSchema: paramsSchema({
-    query: { ...string, maxLength: 500 }, course: string, role: { ...string, enum: [...roles, "table"] },
+    query: { ...string, maxLength: 500 }, course: string, role: { ...string, enum: [...roles, "table"] }, tag: string,
     mode: { ...string, enum: ["auto", "exact", "keyword"] }, limit: { ...integer, maximum: 100 },
   }, ["query"]) },
   { name: "wiki_read_evidence", description: "Read bounded source lines by evidence_id or path. context adds up to 30 surrounding lines.", inputSchema: paramsSchema({
-    ...evidence, heading: string, line_start: integer, line_end: integer, context: { ...integer, minimum: 0, maximum: 30 },
+    ...evidence, heading: string, line_start: integer, line_end: integer, context: { ...offset, maximum: 30 },
+    char_offset: offset, max_chars: { ...integer, maximum: 48_000 },
   }) },
-  { name: "wiki_read_table", description: "Read all rows and the untouched Markdown table by evidence_id or path plus 1-based table_index.", inputSchema: paramsSchema({
-    ...evidence, table_index: integer,
+  { name: "wiki_read_table", description: "Read a Markdown table by evidence_id or path plus 1-based table_index. Follow next_row with row_start and content_hash until complete.", inputSchema: paramsSchema({
+    ...evidence, table_index: integer, row_start: offset, limit: { ...integer, maximum: 200 },
   }) },
   { name: "wiki_related", description: "Resolve outgoing links, backlinks and embeds for one indexed Markdown path.", inputSchema: paramsSchema({ path: string }, ["path"]) },
   { name: "wiki_write_page", description: "Write Markdown to a path relative to the course Wiki. Pass expected_page_hash from your page read, or null for a new page. Requires MCP writes to be enabled.", inputSchema: paramsSchema({
     course: string, relative_path: string, content: { ...string, maxLength: 2_000_000 },
+    section_id: { ...string, maxLength: 80 }, section_title: { ...string, maxLength: 200 },
     expected_page_hash: { anyOf: [{ type: "string", maxLength: 64 }, { type: "null" }] }, cited_sources: {
       type: "array", maxItems: 500, items: { anyOf: [string, paramsSchema({ path: string, content_hash: string }, ["path"])] },
     },
@@ -43,7 +46,8 @@ export const tools = [
 
 export const rpcError = (id: Id, code: number, message: string) => ({ jsonrpc: "2.0" as const, id, error: { code, message } });
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
-const record = (value: unknown): value is ObjectValue => value !== null && typeof value === "object" && !Array.isArray(value);
+export const record = (value: unknown): value is ObjectValue => value !== null && typeof value === "object" && !Array.isArray(value);
+export const writeEnabledKey = "course-wiki/write-enabled";
 
 function valid(value: unknown, schema: Schema): boolean {
   if ("anyOf" in schema) return schema.anyOf.some(option => valid(value, option));
@@ -94,6 +98,7 @@ export class Protocol {
             protocolVersion: protocolVersions.includes(params.protocolVersion) ? params.protocolVersion : "2025-11-25",
             capabilities: { tools: {}, prompts: {}, resources: {} },
             serverInfo,
+            _meta: { [writeEnabledKey]: this.allowWrite() },
             instructions: "Navigate the Wiki, verify facts against original Markdown, and use complete source tables and exact line citations.",
           });
         case "ping": return result({});
@@ -129,7 +134,9 @@ export class Protocol {
           try {
             const value = await this.call(tool.name, args);
             const structuredContent = Array.isArray(value) ? { items: value } : value;
-            return result({ content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent });
+            const json = JSON.stringify(structuredContent);
+            const content = [{ type: "text", text: json }];
+            return result(tool.name === "wiki_read_table" && json.length > 12_000 ? { content } : { content, structuredContent });
           } catch (error) {
             return result({ isError: true, content: [{ type: "text", text: errorMessage(error) }] });
           }
@@ -158,7 +165,9 @@ export class Protocol {
       case "wiki_read_evidence": return this.wiki.reader.read(args);
       case "wiki_read_table": return this.wiki.reader.table(args);
       case "wiki_related": return this.wiki.related(args.path as string);
-      case "wiki_write_page": return this.wiki.writePage(args.course as string, args.relative_path as string, args.content as string, args.cited_sources as (string | Citation)[] | undefined, args.expected_page_hash as string | null | undefined);
+      case "wiki_write_page": return this.wiki.writePage(args.course as string, args.relative_path as string, args.content as string,
+        args.cited_sources as (string | Citation)[] | undefined, args.expected_page_hash as string | null | undefined,
+        { section_id: args.section_id as string | undefined, section_title: args.section_title as string | undefined });
       case "wiki_verify": return this.wiki.verify(args.course as string);
       default: throw new Error("Unknown tool");
     }

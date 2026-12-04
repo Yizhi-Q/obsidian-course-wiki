@@ -2,12 +2,15 @@ import { assertPageVersion, pageVersion } from "./page-version.ts";
 import { decode, encode, hash } from "./bytes.ts";
 import { normalize, normalizeWikiLinkPaths, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
 import { basename, relativeLink, relativePath, safeParts, vaultPath, windowsSegment } from "./vault-path.ts";
-import { indexTitle, isSource, removedSourceMarker, pageChanges, stalePages, stateName, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
+import { indexTitle, isSource, removedSourceMarker, pageChanges, pageDependencies, stalePages, stateName, validSectionId, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
 import type { StagedWrite } from "./vault-store.ts";
 
 export interface WriteOptions {
   preserveContent?: boolean;
   managedHash?: string;
+  compiledSource?: string;
+  section_id?: string;
+  section_title?: string;
 }
 
 export interface Citation {
@@ -26,6 +29,28 @@ export interface NativeLinks {
   outgoing: (source: string) => WikiLink[];
 }
 
+function managedSections(text: string) {
+  const sections = new Map<string, { start: number; end: number }>();
+  let open: { id: string; start: number } | undefined;
+  for (const marker of text.matchAll(/^<!-- course-wiki:section-(start|end) (\S+) -->(?=\r?$)/gm)) {
+    const [, kind, id] = marker;
+    if (!validSectionId(id)) throw new Error("Invalid managed section marker");
+    if (kind === "start" && !open && !sections.has(id)) open = { id, start: marker.index };
+    else if (kind === "end" && open?.id === id) {
+      sections.set(id, { start: open.start, end: marker.index + marker[0].length });
+      open = undefined;
+    } else throw new Error("Managed section markers need manual review");
+  }
+  if (open) throw new Error("Managed section markers need manual review");
+  return sections;
+}
+
+function sectionBody(id: string, text: string, title?: string) {
+  if (/^<!-- course-wiki:(?:section-|start -->|end -->)/m.test(text)) throw new Error("Content contains reserved managed block markers");
+  if (title !== undefined && (!title.trim() || title.length > 200 || /[\r\n]/.test(title))) throw new Error("Invalid section_title");
+  return [`<!-- course-wiki:section-start ${id} -->`, ...(title ? [`## ${title}`, ""] : []), text, `<!-- course-wiki:section-end ${id} -->`].join("\n");
+}
+
 export class WikiManager {
   private readonly scanner: VaultScanner;
 
@@ -40,8 +65,12 @@ export class WikiManager {
       throw new Error("Wiki writes require a visible Markdown path relative to Wiki/");
     }
     if (typeof content !== "string" || content.length > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
-    const bytes = encode(options?.preserveContent ? content : normalizeWikiLinkPaths(content));
-    if (bytes.byteLength > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
+    const id = options?.section_id;
+    if (id !== undefined && (!validSectionId(id) || expectedPageHash === undefined)) {
+      throw new Error("Managed sections require a valid section_id and expected_page_hash (or null for a new page)");
+    }
+    if (id === undefined && options?.section_title !== undefined) throw new Error("section_title requires section_id");
+    const nextContent = options?.preserveContent ? content : normalizeWikiLinkPaths(content);
     const store = this.scanner.store;
     const wiki = `${course.course}/Wiki`;
     const path = `${wiki}/${relativePath}`;
@@ -58,8 +87,38 @@ export class WikiManager {
       if (expectedPageHash !== undefined) assertPageVersion(path, previousHash, expectedPageHash || null);
       const previousState = await this.scanner.readFile(statePath);
       const state = this.scanner.parseState(course.course, previousState);
+      const stored = previous ? state.pages[path] : undefined;
+      const text = previous ? decode(previous) : "";
+      const sections = new Map(Object.entries(stored?.sections ?? {}));
+      const base = stored?.base_sources ?? stored?.sources ?? {};
+      let updated = nextContent;
+      let blockHash: string | undefined;
+      if (id !== undefined) {
+        const range = managedSections(text).get(id);
+        if ((range && hash(text.slice(range.start, range.end)) !== sections.get(id)?.hash) || (!range && previous && sections.has(id))) {
+          throw new Error(`Manual review required for section ${id}. Its markers or content have changed.`);
+        }
+        const eol = text.includes("\r\n") ? "\r\n" : "\n";
+        const body = sectionBody(id, nextContent, options?.section_title).replace(/\r\n?|\n/g, eol);
+        blockHash = hash(body);
+        updated = range ? text.slice(0, range.start) + body + text.slice(range.end) :
+          text + (text ? text.endsWith(eol) ? eol : eol + eol : "") + body + eol;
+      } else if (sections.size) {
+        const before = managedSections(text);
+        const after = managedSections(updated);
+        for (const sectionId of sections.keys()) {
+          const oldRange = before.get(sectionId);
+          const newRange = after.get(sectionId);
+          if (!oldRange || !newRange || text.slice(oldRange.start, oldRange.end) !== updated.slice(newRange.start, newRange.end)) {
+            throw new Error(`Write section ${sectionId} with section_id to preserve its dependencies`);
+          }
+        }
+      }
+      const bytes = encode(updated);
+      if (bytes.byteLength > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
       const sources = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
-      const dependencies = new Map<string, string>(citedSources === undefined ? Object.entries(state.pages[path]?.sources ?? {}) : []);
+      const existingDependencies = id === undefined ? base : sections.get(id)?.sources ?? {};
+      const dependencies = new Map<string, string>(citedSources === undefined ? Object.entries(existingDependencies) : []);
       for (const citation of citedSources ?? []) {
         const source = typeof citation === "string" ? { path: citation } : citation;
         const path = safeParts(source.path).join("/");
@@ -72,8 +131,15 @@ export class WikiManager {
       }
       if (citedSources !== undefined) state.sources = { ...state.sources, ...Object.fromEntries(dependencies) };
       const content_hash = hash(bytes);
-      const managed_hash = options?.managedHash ?? state.pages[path]?.managed_hash;
-      state.pages[path] = { hash: content_hash, sources: Object.fromEntries(dependencies), ...(managed_hash ? { managed_hash } : {}) };
+      const managed_hash = options?.managedHash ?? stored?.managed_hash;
+      const compiled_source = options?.compiledSource ?? stored?.compiled_source;
+      const nextBase = id === undefined ? Object.fromEntries(dependencies) : base;
+      if (id !== undefined) sections.set(id, { hash: blockHash!, sources: Object.fromEntries(dependencies) });
+      state.pages[path] = {
+        hash: content_hash, sources: Object.fromEntries([...Object.entries(nextBase), ...[...sections.values()].flatMap(section => Object.entries(section.sources))]),
+        ...(managed_hash ? { managed_hash } : {}), ...(compiled_source ? { compiled_source } : {}),
+        ...(sections.size ? { base_sources: nextBase, sections: Object.fromEntries(sections) } : {}),
+      };
       if (relativePath === "Coverage.md") {
         for (const stored of Object.keys(state.pages)) {
           if (stored !== path && stored.startsWith(course.course + "/Wiki/") && !(await this.scanner.existingFile(stored))) delete state.pages[stored];
@@ -83,7 +149,7 @@ export class WikiManager {
           if (!Object.values(state.pages).some(page => Object.hasOwn(page.sources, deleted))) delete state.sources[deleted];
         }
       }
-      const result = { path, content_hash, cited_sources: [...dependencies.keys()] };
+      const result = { path, content_hash, cited_sources: [...dependencies.keys()], ...(id === undefined ? {} : { section_id: id }) };
       const serialized = JSON.stringify(state, null, 2) + "\n";
       if (previousHash === content_hash && previousState && decode(previousState) === serialized) {
         assertPageVersion(path, pageVersion(await this.scanner.readFile(path)), previousHash);
@@ -353,7 +419,10 @@ export class LinkIndex {
     const wiki = course.notes.filter(note => note.role === "wiki");
     const outgoing = new Map(await Promise.all(wiki.map(async note => [note.path, await this.outgoing(note)] as const)));
     const prefix = `${course.course}/Wiki/`;
+    const coverage = `${prefix}Coverage.md`;
     const index = wiki.find(note => note.path === `${prefix}${indexTitle(course.course)}.md`);
+    const concepts = wiki.filter(note => note !== index && note.path !== coverage && !note.parsed.lines.includes(removedSourceMarker));
+    const navigable = new Set(concepts.map(note => note.path));
     const reachable = new Set<string>();
     const pending = index ? [index.path] : [];
     while (pending.length) {
@@ -361,18 +430,33 @@ export class LinkIndex {
       if (reachable.has(path)) continue;
       reachable.add(path);
       for (const link of outgoing.get(path) ?? []) {
-        if (!link.broken && link.path?.startsWith(prefix) && !reachable.has(link.path)) pending.push(link.path);
+        if (!link.broken && !link.embed && link.path && navigable.has(link.path) && !reachable.has(link.path)) pending.push(link.path);
       }
     }
-    const concepts = wiki.filter(note => note !== index && note.path !== `${prefix}Coverage.md` && !note.parsed.lines.includes(removedSourceMarker));
-    const covered = new Set<string>();
-    for (const note of concepts) {
-      for (const link of outgoing.get(note.path) ?? []) {
-        if (link.path && !link.broken) covered.add(link.path);
+    const sourceHashes = new Map(course.notes.filter(isSource).map(note => [note.path, note.content_hash]));
+    const linked = new Set<string>();
+    const verified = new Set<string>();
+    const stale = new Set<string>();
+    const unreachable = new Set<string>();
+    for (const note of index ? [index, ...concepts] : concepts) {
+      const accessible = reachable.has(note.path);
+      if (accessible) {
+        for (const link of outgoing.get(note.path) ?? []) {
+          if (link.path && !link.embed && !link.broken && sourceHashes.has(link.path)) linked.add(link.path);
+        }
       }
-      for (const [path, value] of Object.entries(course.state.pages[note.path]?.sources ?? {})) {
-        if (this.paths.get(normalize(path))?.content_hash === value) covered.add(path);
+      for (const [path, value] of pageDependencies(course.state.pages[note.path])) {
+        if (!sourceHashes.has(path)) continue;
+        const status = !accessible ? unreachable : sourceHashes.get(path) === value ? verified : stale;
+        status.add(path);
       }
+    }
+    const covered = { verified_sources: [], stale_sources: [], unreachable_sources: [], linked_only_sources: [], uncovered_sources: [] } as Record<
+      "verified_sources" | "stale_sources" | "unreachable_sources" | "linked_only_sources" | "uncovered_sources", string[]>;
+    for (const path of [...sourceHashes.keys()].sort()) {
+      const status = verified.has(path) ? "verified_sources" : stale.has(path) ? "stale_sources" : unreachable.has(path) ? "unreachable_sources" :
+        linked.has(path) ? "linked_only_sources" : "uncovered_sources";
+      covered[status].push(path);
     }
     const changes = pageChanges(course);
     return {
@@ -382,10 +466,11 @@ export class LinkIndex {
       wiki_pages: wiki.length,
       concept_pages: concepts.length,
       index_path: index?.path ?? null,
+      coverage_path: outgoing.has(coverage) ? coverage : null,
       broken_links: wiki.flatMap(note => (outgoing.get(note.path) ?? []).filter(link => link.broken)),
       orphan_pages: concepts.filter(note => !reachable.has(note.path)).map(note => note.path),
-      uncovered_lectures: course.notes.filter(note => note.role === "lecture" && !covered.has(note.path)).map(note => note.path),
-      uncovered_sources: course.notes.filter(note => isSource(note) && !covered.has(note.path)).map(note => note.path),
+      uncovered_lectures: covered.uncovered_sources.filter(path => this.paths.get(normalize(path))?.role === "lecture"),
+      ...covered,
       ...changes,
       stale_pages: stalePages(course, changes),
       ...(course.state_error ? { state_error: course.state_error } : {}),

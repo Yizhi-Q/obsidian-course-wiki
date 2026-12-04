@@ -1,8 +1,10 @@
 import type { VaultStore } from "./vault-store.ts";
 import { EvidenceReader } from "./evidence-reader.ts";
-import { SearchEngine, type SearchInput } from "./search-engine.ts";
-import { scanChanges, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
+import { SearchEngine, tagKey, type CitedSource, type SearchInput } from "./search-engine.ts";
+import { scanChanges, pageDependencies, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
 import { LinkIndex, WikiManager, type Citation, type NativeLinks, type WriteOptions } from "./wiki-manager.ts";
+import { normalize } from "./markdown-parser.ts";
+import { basename, relativeLink } from "./vault-path.ts";
 
 export class CourseWiki {
   readonly scanner: VaultScanner;
@@ -129,7 +131,50 @@ export class CourseWiki {
   }
 
   search(input: SearchInput) {
-    return this.engine.search(input, this.stale);
+    return this.engine.search(input, this.stale).map(hit =>
+      hit.role === "wiki" ? { ...hit, cited_sources: this.citedSources(this.notes.get(hit.path)!) } : hit);
+  }
+
+  tags(course?: string) {
+    const notes = course ? this.findCourse(course).notes : this.notes.values();
+    return [...new Set([...notes].flatMap(note => note.parsed.metadata.tags.map(tagKey)).filter(Boolean))].sort();
+  }
+
+  sourceLocation(path: string, heading?: string | null, block?: string) {
+    const note = this.notes.get(path);
+    if (!note) return undefined;
+    if (block && note.parsed.blocks.has(block)) {
+      const line = note.parsed.lines.findIndex(value => value.trimEnd().split(/\s+/).at(-1) === `^${block}`) + 1;
+      if (line) return { ...this.engine.location(note, line, line), block };
+    }
+    const target = heading ? note.parsed.headings.find(item => normalize(item.title) === normalize(heading)) : undefined;
+    const start = target?.line_start ?? note.parsed.headings[0]?.line_start ?? Math.min(note.parsed.frontmatter_end + 1, note.parsed.lines.length);
+    return this.engine.location(note, start, target?.line_end ?? start);
+  }
+
+  private citedSources(page: Note): CitedSource[] {
+    const course = this.findCourse(page.course);
+    const seen = new Set<string>();
+    const results: CitedSource[] = [];
+    for (const [path, cited_hash] of pageDependencies(course.state.pages[page.path])) {
+      const key = JSON.stringify([path, cited_hash]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const note = this.notes.get(path);
+      if (!note) { results.push({ path, cited_hash, status: "missing" }); continue; }
+      const anchor = page.parsed.links.find(link => {
+        if (!(link.heading || link.block) || !link.target) return false;
+        const resolved = this.native?.destination(link, page.path);
+        if (resolved) return resolved === path;
+        const target = /\.md$/i.test(link.target) ? link.target : link.target + ".md";
+        if (target.replace(/^\/+/, "") === path || relativeLink(page.path, target) === path) return true;
+        return target === basename(path) && !course.notes.some(other => other.path !== path && basename(other.path) === target);
+      });
+      const location = this.sourceLocation(path, anchor?.heading, anchor?.block)!;
+      results.push(note.content_hash === cited_hash ? { path, cited_hash, status: "current", location } :
+        { path, cited_hash, status: "stale", latest: location });
+    }
+    return results;
   }
 
   private linkIndex() {

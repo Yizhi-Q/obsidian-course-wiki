@@ -248,3 +248,75 @@ void test("headless stdio reads configured course folders and repeatable overrid
   await override.client.connect(override.transport);
   assert.deepEqual(await list(override.client), ["2025/CS101", "2026/CS101"]);
 });
+
+void test("stdio forwards the version chosen by HTTP on every request after initialize", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const store = new NodeVaultStore(data.root);
+  const vaultHash = hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32"));
+  const protocol = new Protocol(new CourseWiki(store), () => false);
+  const version = "2025-03-26";
+  const seen: [string, string | string[] | undefined][] = [];
+  const server = createServer((req, res) => {
+    res.setHeader(pathHeader, vaultHash);
+    if (req.method === "GET") { res.writeHead(405).end(); return; }
+    void (async () => {
+      const message = await readHttpJson(req) as { method: string; params?: Record<string, unknown> };
+      seen.push([message.method, req.headers["mcp-protocol-version"]]);
+      if (message.method === "initialize" && message.params) message.params.protocolVersion = version;
+      const reply = await protocol.handle(message);
+      if (reply) res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reply));
+      else res.writeHead(202).end();
+    })().catch((error: unknown) => { res.writeHead(500).end(String(error)); });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const { client, transport } = startStdio(t, data.root, ["--port", String(address.port)]);
+  await client.connect(transport);
+  await client.listTools();
+  await client.ping();
+  assert.deepEqual(seen, [
+    ["initialize", undefined], ["notifications/initialized", version], ["tools/list", version], ["ping", version],
+  ]);
+});
+
+void test("MCP exposes paged table JSON without duplicating large payloads and validates managed writes", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const path = "DEMO101/Lecture Tall Table.md";
+  const value = "cell ".repeat(1600);
+  const source = `# Table\n| Label | Value |\n| --- | --- |\n| A | ${value} |\n| B | ${value} |\n| C | ${value} |`;
+  await data.write(path, source);
+  const { client, transport } = startStdio(t, data.root, ["--standalone", "--allow-write"]);
+  await client.connect(transport);
+  const table = (arguments_: Record<string, unknown>) => client.callTool({ name: "wiki_read_table", arguments: { path, table_index: 1, ...arguments_ } });
+  const result = await table({ row_start: 0, limit: 2 });
+  assert.equal(result.structuredContent, undefined);
+  assert.ok("content" in result && Array.isArray(result.content));
+  const [block] = result.content as { type: unknown; text?: unknown }[];
+  assert.ok(block.type === "text" && typeof block.text === "string");
+  const page = JSON.parse(block.text) as { rows: string[][]; content_hash: string; next_row: number; total_rows: number };
+  assert.deepEqual(page.rows.map(row => row[0]), ["A", "B"]);
+  assert.deepEqual([page.content_hash, page.next_row, page.total_rows], [hash(source), 2, 3]);
+  assert.ok(JSON.stringify(result).length < 20_000);
+  const last = await table({ row_start: page.next_row, content_hash: page.content_hash });
+  assert.deepEqual((last.structuredContent as { rows: string[][] }).rows, [["C", value.trim()]]);
+  await data.write(path, source.replace("| C |", "| D |"));
+  const stale = await table({ row_start: page.next_row, content_hash: page.content_hash });
+  assert.equal((stale.structuredContent as { freshness: string }).freshness, "stale");
+  assert.match(JSON.stringify(stale.content), /Re-read/);
+  for (const invalid of [{ row_start: -1 }, { limit: 0 }, { limit: 201 }]) await assert.rejects(table(invalid), /invalid tool arguments/i);
+  const input = { course: "DEMO101", relative_path: "Merged.md", content: "Condition from table C.", section_id: "source-a", section_title: "First lecture" };
+  const write = (params: Record<string, unknown>) => client.callTool({ name: "wiki_write_page", arguments: { ...input, ...params } });
+  assert.equal((await write({})).isError, true);
+  const evidence = await client.callTool({ name: "wiki_read_evidence", arguments: { path, line_start: 6 } });
+  const { content_hash } = evidence.structuredContent as { content_hash: string };
+  const created = await write({ expected_page_hash: null, cited_sources: [{ path, content_hash }] });
+  assert.equal(created.isError, undefined);
+  assert.deepEqual((created.structuredContent as { cited_sources: string[] }).cited_sources, [path]);
+  const text = await readFile(join(data.root, "DEMO101/Wiki/Merged.md"), "utf8");
+  assert.match(text, /section-start source-a -->\n## First lecture\n\nCondition from table C/);
+});

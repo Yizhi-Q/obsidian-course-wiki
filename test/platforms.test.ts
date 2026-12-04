@@ -92,21 +92,28 @@ void test("Windows MCP configurations preserve executable and vault paths as ind
   });
 });
 
-type ElementOptions = { text?: string };
+type ElementOptions = { text?: string; value?: string; cls?: string; attr?: Record<string, string> };
 type Listener = () => void;
+type FixtureEvent = { key: string; preventDefault(): void };
 
 class Element {
   readonly children: Element[] = [];
   value = "";
   text: string;
   selected = false;
-  private readonly events = new Map<string, Listener>();
+  disabled = false;
+  focused = false;
+  private readonly events = new Map<string, (event?: FixtureEvent) => void>();
 
-  constructor(readonly tag = "div", options: ElementOptions = {}) { this.text = options.text ?? ""; }
+  constructor(readonly tag = "div", readonly options: ElementOptions = {}) {
+    this.text = options.text ?? "";
+    this.value = options.value ?? "";
+  }
   empty() { this.children.length = 0; }
   addClass() {}
   setAttribute() {}
-  focus() {}
+  focus() { this.focused = true; }
+  click() { if (!this.disabled) this.dispatch("click"); }
   select() { this.selected = true; }
   setText(text: string) { this.text = text; }
   createEl(tag: string, options?: ElementOptions) {
@@ -116,8 +123,8 @@ class Element {
   }
   createDiv(options?: ElementOptions) { return this.createEl("div", options); }
   createSpan(options?: ElementOptions) { return this.createEl("span", options); }
-  addEventListener(event: string, handler: Listener) { this.events.set(event, handler); }
-  dispatch(event: string) { this.events.get(event)?.(); }
+  addEventListener(event: string, handler: (event?: FixtureEvent) => void) { this.events.set(event, handler); }
+  dispatch(event: string, key?: string) { this.events.get(event)?.(key ? { key, preventDefault() {} } : undefined); }
   descendants(): Element[] { return this.children.flatMap(child => [child, ...child.descendants()]); }
 }
 
@@ -178,8 +185,10 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     },
   };
   let activeFile = lecture;
+  const workspaceEvents = new Map<string, Listener>();
   const workspace = {
     onLayoutReady: (callback: Listener) => callback(),
+    on: (event: string, callback: Listener) => workspaceEvents.set(event, callback),
     getLeavesOfType: () => sidebar.view ? [sidebar] : [],
     getRightLeaf: () => sidebar,
     revealLeaf: async () => {},
@@ -258,9 +267,13 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   write(lab, new TextEncoder().encode("# Experiments\nCompare 卷积 and 过拟合.\n").buffer);
   write("Custom Config/Hidden example.md", new TextEncoder().encode("# Excluded config note").buffer);
   let settingsTab: { display(): void; containerEl: Element; getSettingDefinitions(): { items: { name: string }[] }[] };
+  const openedSettings: string[] = [];
+  const commandActions = new Map<string, Listener>();
   class Plugin {
+    readonly manifest = { id: "course-wiki" };
     readonly app = {
       vault, workspace,
+      setting: { open() {}, openTabById(id: string) { openedSettings.push(id); } },
       fileManager: { trashFile: async (file: TFile) => { files.delete(file.path); } },
       metadataCache: { on: (event: string, handler: (file?: TFile) => unknown) => metadata.set(event, handler), getFileCache: () => null, getFirstLinkpathDest: () => null },
     };
@@ -280,7 +293,10 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     registerDomEvent() {}
     registerEvent() {}
     addSettingTab(tab: typeof settingsTab) { settingsTab = tab; }
-    addCommand(command: { id: string }) { commands.push(command.id); }
+    addCommand(command: { id: string; callback?: Listener }) {
+      commands.push(command.id);
+      if (command.callback) commandActions.set(command.id, command.callback);
+    }
   }
   class PluginSettingTab {
     readonly containerEl = new Element();
@@ -343,7 +359,8 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   };
   return {
     context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers, reads, listings, listeners, metadata,
-    setActiveFile: (path: string) => { activeFile = path; },
+    setActiveFile: (path: string) => { activeFile = path; workspaceEvents.get("file-open")?.(); },
+    openedSettings, commandActions,
     setReadHook: (hook?: (path: string) => Promise<void>) => { readHook = hook; },
     settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
   };
@@ -454,10 +471,21 @@ void test("desktop plugin serves the Vault API index and displays selectable MCP
     assert.ok(tab.containerEl.descendants().some(item => item.text === "Loopback port"));
     const sidebar = app.sidebar.view!.contentEl;
     assert.equal(sidebar.descendants().find(item => item.tag === "textarea"), undefined);
+    assert.ok(sidebar.descendants().some(item => item.tag === "button" && item.text === "Test MCP"));
+    const before = new Map(app.files);
+    const probe = await plugin.testMcp();
+    assert.deepEqual([probe.endpoint, probe.version, probe.vaultMatches, probe.canWrite, probe.courseCount], [plugin.mcpUrl, "2025-11-25", true, false, 1]);
+    plugin.settings.allowMcpWrite = true;
+    assert.equal((await plugin.testMcp()).canWrite, true);
+    plugin.settings.token = "fixture-token";
+    await plugin.restartServer();
+    assert.equal((await plugin.testMcp()).vaultMatches, true);
+    assert.deepEqual(app.files, before);
     sidebar.descendants().find(item => item.tag === "button" && item.text === "Stdio config")!.dispatch("click");
     const stdioBox = sidebar.descendants().find(item => item.tag === "textarea")!;
     assert.ok(stdioBox.selected);
     assert.match(stdioBox.value, /"--config-dir",\s*"Custom Config"/);
+    assert.ok(sidebar.descendants().some(item => item.text.includes("set Stdio entry to the full path")));
     sidebar.descendants().find(item => item.tag === "button" && item.text === "HTTP config")!.dispatch("click");
     const httpBox = sidebar.descendants().find(item => item.tag === "textarea")!;
     assert.ok(httpBox.selected);
@@ -552,6 +580,105 @@ void test("mobile settings expose searchable folder previews and commands use th
     const preview = settings.containerEl.descendants().map(item => item.text);
     for (const root of roots) assert.ok(preview.some(text => text.includes(`${root} · 1 notes · ${root}/Wiki/`)));
     assert.deepEqual(Array.from(plugin.wiki.courseIds()), roots);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+void test("mobile workbench follows course filters, highlights safe text and jumps with refreshed evidence", async () => {
+  const app = fixtureApp();
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  await app.vault.createFolder("DEMO202");
+  const other = "DEMO202/Lecture 2.md";
+  await app.vault.createBinary(other, new TextEncoder().encode("---\ntags: [other]\n---\n# Examples\nCNN <script> second course.").buffer);
+  runInNewContext(bundle, app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    await plugin.openSidebar();
+    const sidebar = app.sidebar.view!.contentEl;
+    const find = (tag: string, text: string) => sidebar.descendants().find(item => item.tag === tag && item.text === text);
+    const scope = (name: string) => sidebar.descendants().find(item => item.options.attr?.["aria-label"] === name)!;
+    const input = scope("Search course notes");
+    input.value = "CNN";
+    input.dispatch("input");
+    app.flushTimers();
+    assert.ok(find("button", "Week 10 - Vision.md"));
+    assert.equal(find("button", "Lecture 2.md"), undefined);
+    app.setActiveFile(other);
+    assert.ok(find("button", "Lecture 2.md"));
+    assert.equal(find("button", "Week 10 - Vision.md"), undefined);
+    const course = scope("Search course");
+    course.value = "all";
+    course.dispatch("change");
+    const tags = scope("Frontmatter tag");
+    tags.value = "other";
+    tags.dispatch("change");
+    assert.equal(find("button", "Week 10 - Vision.md"), undefined);
+    input.value = "<script>";
+    input.dispatch("input");
+    app.flushTimers();
+    assert.ok(sidebar.descendants().some(item => item.options.cls === "course-wiki-match" && item.text === "<script>"));
+    assert.equal(sidebar.descendants().some(item => item.tag === "script"), false);
+    assert.ok(sidebar.descendants().some(item => item.text.includes("· line 5 · Examples")));
+    app.commandActions.get("focus-course-search")?.();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(input.focused, true);
+    input.dispatch("keydown", "ArrowDown");
+    const hit = find("button", "Lecture 2.md")!;
+    assert.equal(hit.focused, true);
+    await app.vault.modifyBinary(new TFile(other), new TextEncoder().encode("---\ntags: [other]\n---\n# Examples\n\n\nCNN <script> second course.").buffer);
+    hit.dispatch("keydown", "Enter");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.note.opened?.file.path, other);
+    assert.equal(app.note.selection?.from.line, 6);
+    assert.ok(app.notices.some(text => text.includes("latest indexed location")));
+
+    const concept = await plugin.wiki.writePage("DEMO202", "Concept.md", "# Shared terms\n[[Missing note]]", [other]);
+    await plugin.wiki.writePage("DEMO202", "00 - DEMO202 Wiki Index.md", "[[Concept]]");
+    await plugin.wiki.writePage("DEMO202", "Coverage.md", "# Coverage");
+    tags.value = "";
+    scope("Search scope").value = "wiki";
+    input.value = "Shared terms";
+    scope("Search scope").dispatch("change");
+    const citation = find("button", "Lecture 2.md · current")!;
+    citation.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.note.opened?.file.path, other);
+    assert.equal(app.note.selection?.from.line, 3);
+    await plugin.verify("DEMO202");
+    find("button", `${concept.path}:2 · Missing note`)!.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.note.opened?.file.path, concept.path);
+    assert.equal(app.note.selection?.from.line, 1);
+    assert.ok(sidebar.descendants().some(item => item.text === "Open Index" && !item.disabled));
+    assert.ok(sidebar.descendants().some(item => item.text === "Open Coverage" && !item.disabled));
+    plugin.settings.llm.apiKey = "";
+    plugin.updateSidebars();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    find("button", "Configure BYOK to compile")!.click();
+    assert.deepEqual(app.openedSettings, ["course-wiki"]);
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+void test("mobile zero-course workbench opens the course folder settings", async () => {
+  const app = fixtureApp();
+  await app.vault.adapter.remove(lecture);
+  await app.vault.adapter.remove(lab);
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  runInNewContext(bundle, app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    await plugin.openSidebar();
+    const sidebar = app.sidebar.view!.contentEl;
+    assert.ok(sidebar.descendants().some(item => item.text === "No courses indexed"));
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "Configure course folders")!.click();
+    assert.deepEqual(app.openedSettings, ["course-wiki"]);
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
   } finally {
     plugin.onunload();
   }

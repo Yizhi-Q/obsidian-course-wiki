@@ -12,6 +12,7 @@ import { defaultConfigDir, readLocalSettings } from "../cli/settings.mts";
 import { NodeVaultStore } from "../cli/vault-store.mts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { splitLines } from "../src/core/markdown-parser.ts";
+import { isSource } from "../src/core/vault-scanner.ts";
 import { fixture, lab, lecture } from "../test/fixture.ts";
 
 const { values } = parseArgs({ options: { vault: { type: "string" }, "deployment-check": { type: "boolean" } } });
@@ -81,13 +82,33 @@ async function accept(root: string, usingFixture: boolean) {
           const source = splitLines(await readFile(join(root, path), "utf8"));
           assert.equal(table.rows.length, 3);
           assert.equal(table.markdown, source.slice(table.line_start - 1, table.line_end).join("\n"));
+          const page = await client.callTool({ name: "wiki_read_table", arguments: { evidence_id: hit.evidence_id, row_start: 1, limit: 1 } });
+          const cursor = page.structuredContent as { rows: string[][]; next_row: number; total_rows: number };
+          assert.deepEqual(cursor.rows, table.rows.slice(1, 2));
+          assert.deepEqual([cursor.next_row, cursor.total_rows], [2, 3]);
         }
       }
     }
+    let sampled = 0;
     for (const { course } of courses) {
       const report = await client.callTool({ name: "wiki_verify", arguments: { course } });
-      assert.equal((report.structuredContent as { course: string }).course, course);
+      const health = report.structuredContent as Awaited<ReturnType<CourseWiki["verify"]>>;
+      assert.equal(health.course, course);
+      const groups = [health.verified_sources, health.stale_sources, health.linked_only_sources, health.unreachable_sources, health.uncovered_sources];
+      const notes = wiki.findCourse(course).notes;
+      assert.deepEqual(groups.flat().sort(), notes.filter(isSource).map(note => note.path).sort());
+      const sample = notes.find(note => isSource(note) && note.parsed.lines.some(line => line.trim().length > 12));
+      const line = sample?.parsed.lines.find(value => value.trim().length > 12)?.trim().slice(0, 120);
+      if (!sample || !line) continue;
+      const result = await client.callTool({ name: "wiki_search", arguments: { query: line, mode: "exact", course, role: sample.role, limit: 3 } });
+      const [hit] = (result.structuredContent as { items: { evidence_id: string; line_start: number }[] }).items;
+      assert.ok(hit, "Representative course search returned no evidence");
+      const proof = await client.callTool({ name: "wiki_read_evidence", arguments: { evidence_id: hit.evidence_id, line_start: hit.line_start } });
+      const evidence = proof.structuredContent as { freshness: string; text: string };
+      assert.ok(evidence.freshness === "current" && evidence.text.includes(line), "Representative course evidence did not match");
+      sampled++;
     }
+    console.log(`Verified literal search and original evidence in ${sampled} courses.`);
   } finally {
     await client.close();
   }

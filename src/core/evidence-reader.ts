@@ -18,6 +18,15 @@ export interface EvidenceInput {
   line_start?: number;
   line_end?: number;
   context?: number;
+  content_hash?: string;
+  char_offset?: number;
+  max_chars?: number;
+}
+
+export interface TableInput extends EvidenceInput {
+  table_index?: number;
+  row_start?: number;
+  limit?: number;
 }
 
 export function evidenceId(reference: EvidenceReference) {
@@ -43,6 +52,8 @@ export function decodeEvidence(id: string): EvidenceReference {
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const maxLines = 200;
 const maxCharacters = 48_000;
+const tableBudget = 48_000;
+const hashPattern = /^[a-f0-9]{64}$/;
 
 export class EvidenceReader {
   private readonly scanner: VaultScanner;
@@ -67,13 +78,17 @@ export class EvidenceReader {
     const file = await this.scanner.readFile(path);
     if (!file) return { freshness: "gone" as const, path };
     const content_hash = hash(file);
+    if (input.content_hash !== undefined && !hashPattern.test(input.content_hash)) throw new Error("Invalid content_hash");
+    if (input.content_hash !== undefined && input.content_hash !== content_hash) {
+      return { path, content_hash, freshness: "stale" as const, reason: "Source changed. Re-read before continuing pagination." };
+    }
     const freshness = (reference?.content_hash ?? indexed.content_hash) !== content_hash || this.stale(path) ? "stale" as const : "current" as const;
     return { freshness, path, reference, content_hash, parsed: indexed.content_hash === content_hash ? indexed.parsed : parseMarkdown(decode(file)) };
   }
 
   async read(input: EvidenceInput) {
     const data = await this.load(input);
-    if (data.freshness === "gone") return data;
+    if (!("parsed" in data) || !data.parsed) return data;
     const { parsed, reference, path, content_hash, freshness } = data;
     // Old offsets are not used against a different version.
     if (reference && reference.content_hash !== content_hash) return { path, content_hash, freshness, reason: "Source changed. Search again or read by path." };
@@ -86,12 +101,26 @@ export class EvidenceReader {
     if (!Number.isSafeInteger(context) || context < 0 || context > 30) throw new Error("context must be between 0 and 30");
     const line_start = Math.max(1, start - context);
     const requestedEnd = Math.min(parsed.lines.length, end + context);
+    const char_offset = input.char_offset ?? 0;
+    const budget = input.max_chars ?? maxCharacters;
+    if (!positive(budget) || budget > maxCharacters) throw new Error("max_chars must be between 1 and 48000");
+    if (!Number.isSafeInteger(char_offset) || char_offset < 0 || char_offset > parsed.lines[line_start - 1].length || (char_offset > 0 && context)) {
+      throw new Error("Invalid char_offset. Continue on the same line with context 0.");
+    }
     let line_end = line_start - 1;
     let length = 0;
     const lines: string[] = [];
-    for (const line of parsed.lines.slice(line_start - 1, Math.min(requestedEnd, line_start + maxLines - 1))) {
-      if (length + line.length > maxCharacters) {
-        if (lines.length === 0) throw new Error("One source line exceeds the evidence response limit");
+    let next_char_offset: number | undefined;
+    for (const raw of parsed.lines.slice(line_start - 1, Math.min(requestedEnd, line_start + maxLines - 1))) {
+      const line = lines.length ? raw : raw.slice(char_offset);
+      if (length + line.length > budget) {
+        if (!lines.length) {
+          const splitSurrogate = /[\uD800-\uDBFF]/u.test(line[budget - 1]) && /[\uDC00-\uDFFF]/u.test(line[budget]);
+          const cut = splitSurrogate ? budget > 1 ? budget - 1 : 2 : budget;
+          next_char_offset = char_offset + cut < raw.length ? char_offset + cut : undefined;
+          lines.push(line.slice(0, cut));
+          line_end++;
+        }
         break;
       }
       lines.push(line);
@@ -100,15 +129,15 @@ export class EvidenceReader {
     }
     return {
       path, content_hash, freshness, heading: headingAt(parsed, line_start), line_start, line_end,
-      text: lines.join("\n"), truncated: line_end < requestedEnd,
-      ...(line_end < requestedEnd ? { next_line: line_end + 1 } : {}),
+      text: lines.join("\n"), truncated: next_char_offset !== undefined || line_end < requestedEnd,
+      ...(next_char_offset !== undefined ? { char_offset, next_char_offset } : line_end < requestedEnd ? { next_line: line_end + 1 } : {}),
       evidence_id: evidenceId({ path, content_hash, line_start, line_end }),
     };
   }
 
-  async table(input: EvidenceInput & { table_index?: number }) {
+  async table(input: TableInput) {
     const data = await this.load(input);
-    if (data.freshness === "gone") return data;
+    if (!("parsed" in data) || !data.parsed) return data;
     const { parsed, reference, path, content_hash, freshness } = data;
     if (reference && reference.content_hash !== content_hash) return { path, content_hash, freshness, reason: "Source changed. Search again or read by path." };
     const index = input.table_index ?? reference?.table_index;
@@ -116,13 +145,47 @@ export class EvidenceReader {
     const table = index !== undefined ? parsed.tables[index - 1] : parsed.tables.find(item =>
       reference && item.line_start <= reference.line_end && item.line_end >= reference.line_start);
     if (!table) throw new Error("Table not found. Supply table_index or table evidence.");
-    const { line_start, line_end } = table;
-    return {
-      ...table, path, freshness, content_hash,
+    const { line_start, line_end, table_index, heading, structure } = table;
+    const total_rows = structure === "ambiguous" ? line_end - line_start - 1 : table.rows.length;
+    const row_start = input.row_start ?? 0;
+    const limit = input.limit ?? 40;
+    if (!Number.isSafeInteger(row_start) || row_start < 0 || row_start > total_rows) throw new Error("row_start is outside the table");
+    if (!positive(limit) || limit > 200) throw new Error("limit must be between 1 and 200");
+    const common = {
+      path, freshness, content_hash, heading, table_index, line_start, line_end, row_start, total_rows,
       evidence_id: evidenceId({ path, content_hash, line_start, line_end, table_index: table.table_index }),
-      markdown: parsed.lines.slice(line_start - 1, line_end).join("\n"),
-      context_before: parsed.lines.slice(Math.max(0, line_start - 5), line_start - 1).join("\n"),
-      context_after: parsed.lines.slice(line_end, line_end + 4).join("\n"),
     };
+    const raw = (start: number, end: number) => parsed.lines.slice(start - 1, end).join("\n");
+    if (structure) {
+      const markdown = raw(line_start, line_end);
+      const truncated = wireLength(markdown) > tableBudget;
+      return { ...common, structure, headers: [], rows: [], returned_rows: 0, truncated, ...(truncated ? {} : { markdown }) };
+    }
+    const rows: string[][] = [];
+    const headers = wireLength(table.headers) <= tableBudget / 2 ? table.headers : [];
+    let remaining = tableBudget - wireLength(headers);
+    for (const row of table.rows.slice(row_start, row_start + limit)) {
+      remaining -= wireLength(row) + 1;
+      if (remaining < 0) break;
+      rows.push(row);
+    }
+    const oversized_row = !rows.length && row_start < total_rows ? line_start + 2 + row_start : undefined;
+    const next = row_start + rows.length + Number(oversized_row !== undefined);
+    const next_row = next < total_rows ? next : undefined;
+    const truncated = next_row !== undefined || oversized_row !== undefined || !headers.length;
+    const result = {
+      ...common, headers, rows, returned_rows: rows.length, truncated,
+      ...(next_row === undefined ? {} : { next_row }),
+      ...(oversized_row === undefined ? {} : { oversized_row }),
+      ...(headers.length ? {} : { oversized_header: line_start }),
+    };
+    if (truncated || row_start > 0) return result;
+    const markdown = raw(line_start, line_end);
+    const context_before = raw(Math.max(1, line_start - 4), line_start - 1);
+    const context_after = raw(line_end + 1, line_end + 4);
+    const extra = { markdown, context_before, context_after };
+    return wireLength(extra) <= remaining ? { ...result, ...extra } : result;
   }
 }
+
+const wireLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;

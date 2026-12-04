@@ -46,10 +46,26 @@ export interface Note {
   parsed: ParsedMarkdown;
 }
 
+export interface StoredPage {
+  hash: string;
+  sources: Record<string, string>;
+  managed_hash?: string;
+  compiled_source?: string;
+  base_sources?: Record<string, string>;
+  sections?: Record<string, { hash: string; sources: Record<string, string> }>;
+}
+
+export const validSectionId = (id: string) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id);
+
+export function pageDependencies(page?: StoredPage) {
+  return [page?.base_sources ?? page?.sources ?? {}, ...Object.values(page?.sections ?? {}).map(section => section.sources)]
+    .flatMap(sources => Object.entries(sources));
+}
+
 export interface WikiState {
   version: 1;
   sources: Record<string, string>;
-  pages: Record<string, { hash: string; sources: Record<string, string>; managed_hash?: string }>;
+  pages: Record<string, StoredPage>;
 }
 
 export const emptyState = (): WikiState => ({ version: 1, sources: {}, pages: {} });
@@ -122,9 +138,14 @@ export class VaultScanner {
     const data = JSON.parse(decode(raw)) as WikiState;
     const validHashes = (record: unknown) => record && typeof record === "object" && !Array.isArray(record) &&
       Object.values(record).every(value => typeof value === "string" && sha.test(value));
+    const validSections = (sections: StoredPage["sections"]) => sections && typeof sections === "object" && !Array.isArray(sections) &&
+      Object.entries(sections).every(([id, section]) => validSectionId(id) && section && typeof section.hash === "string" &&
+        sha.test(section.hash) && validHashes(section.sources));
     if (data?.version !== 1 || !validHashes(data.sources) || !data.pages || typeof data.pages !== "object" ||
       Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && typeof page.hash === "string" && sha.test(page.hash) && validHashes(page.sources) &&
-        (page.managed_hash === undefined || (typeof page.managed_hash === "string" && sha.test(page.managed_hash))))) {
+        (page.managed_hash === undefined || (typeof page.managed_hash === "string" && sha.test(page.managed_hash))) &&
+        (page.compiled_source === undefined || (typeof page.compiled_source === "string" && Boolean(page.compiled_source))) &&
+        (page.sections === undefined ? page.base_sources === undefined : validSections(page.sections) && validHashes(page.base_sources)))) {
       throw new Error(`Invalid Wiki state: ${course}/Wiki/${stateName}`);
     }
     const normalizeKeys = <T>(entries: Record<string, T>, prefix: string, value: (item: T) => T) => {
@@ -142,21 +163,33 @@ export class VaultScanner {
     return {
       version: 1,
       sources: sources(data.sources),
-      pages: normalizeKeys(data.pages, course + "/Wiki/", page => ({ ...page, sources: sources(page.sources) })),
+      pages: normalizeKeys(data.pages, course + "/Wiki/", page => ({
+        ...page, sources: sources(page.sources),
+        ...(page.compiled_source ? { compiled_source: Object.keys(sources({ [page.compiled_source]: page.hash }))[0] } : {}),
+        ...(page.sections ? {
+          base_sources: sources(page.base_sources!),
+          sections: Object.fromEntries(Object.entries(page.sections).map(([id, section]) => [id, { ...section, sources: sources(section.sources) }])),
+        } : {}),
+      })),
     };
   }
 
   async linkablePaths(directory = "") {
-    const walk = async (parent: string): Promise<string[]> => {
-      const entries = await this.store.list(parent);
-      const paths = await Promise.all(entries.filter(entry => !entry.name.startsWith(".")).map(async entry => {
+    // Headless bare-name resolution is a fallback after exact, relative and indexed paths.
+    const pending = [directory];
+    const paths: string[] = [];
+    let remaining = 10_000;
+    while (remaining > 0 && pending.length) {
+      const parent = pending.pop()!;
+      for (const entry of (await this.store.list(parent)).slice(0, remaining)) {
+        remaining--;
         const path = parent ? `${parent}/${entry.name}` : entry.name;
-        if (path === this.configDir) return [];
-        return entry.kind === "directory" ? walk(path) : [path];
-      }));
-      return paths.flat();
-    };
-    return walk(directory);
+        if (entry.name.startsWith(".") || path === this.configDir) continue;
+        if (entry.kind === "directory") pending.push(path);
+        else paths.push(path);
+      }
+    }
+    return paths;
   }
 
   private courseRootFor(path: string) {
@@ -305,7 +338,7 @@ export function pageChanges(course: Course) {
     const current = hashes.get(path);
     if (!current) continue;
     if (current !== page.hash) page_edited.push(path);
-    if (Object.entries(page.sources).some(([source, value]) => hashes.get(source) !== value)) source_changed.push(path);
+    if (pageDependencies(page).some(([source, value]) => hashes.get(source) !== value)) source_changed.push(path);
   }
   return { source_changed: source_changed.sort(), page_edited: page_edited.sort() };
 }

@@ -4,7 +4,7 @@ import { requestHttp, readHeader, readHttpJson } from "./http-client.mts";
 import { defaultConfigDir, readLocalSettings } from "./settings.mts";
 import { NodeVaultStore } from "./vault-store.mts";
 import { bridgeRoot, defaultPort, pathHeader, validPort } from "../src/mcp/config.ts";
-import { errorMessage, Protocol, rpcError } from "../src/mcp/protocol.ts";
+import { errorMessage, Protocol, record, rpcError } from "../src/mcp/protocol.ts";
 
 async function loadStdioRuntime() {
   try {
@@ -29,12 +29,15 @@ async function detectBridge(port: number, allowedVaults: Set<string>, token: str
   } catch {
     return null;
   }
+  let protocolVersion: string | undefined;
   return async (message: unknown): Promise<unknown> => {
+    const initializing = record(message) && message.method === "initialize";
     const response = await requestHttp(url, {
       method: "POST", signal: AbortSignal.timeout(30_000),
       headers: {
         Accept: "application/json, text/event-stream",
         "Content-Type": "application/json",
+        ...(protocolVersion ? { "MCP-Protocol-Version": protocolVersion } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify(message),
@@ -51,7 +54,11 @@ async function detectBridge(port: number, allowedVaults: Set<string>, token: str
       response.destroy();
       return undefined;
     }
-    return readHttpJson(response);
+    const reply = await readHttpJson(response);
+    if (initializing && record(reply) && reply.id === message.id && record(reply.result) && typeof reply.result.protocolVersion === "string") {
+      protocolVersion = reply.result.protocolVersion;
+    }
+    return reply;
   };
 }
 

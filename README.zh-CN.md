@@ -6,7 +6,9 @@ Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过�
 
 默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中每行输入一个 Vault 相对路径，例如 `Courses/CS101` 或 `2026/CS101`，再点击 **Apply course folders**。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、标题层级和 frontmatter 自动分类笔记角色，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
 
-0.3.0 在笔记修改、移动或删除时增量更新索引。BYOK 编译只替换 `<!-- course-wiki:start -->` 和 `<!-- course-wiki:end -->` 之间的受管内容。手写笔记和注释放在标记外，即使源笔记删除，编译器清理生成内容时也会保留它们。已有手写改动的旧版生成页会原样保留，并在 `Coverage.md` 中标记为需人工复核。
+**1.0.0** 将侧栏升级为课程工作台。用 **Course Wiki: Focus course search** 直接聚焦搜索。默认跟随当前笔记所在课程，可切换到任意课程或 **All courses**，再按 Wiki、Lecture、Quiz、Lab、Revision、Table 和 Frontmatter Tag 筛选。结果展示章节和高亮命中词，支持方向键与 Enter。点击时会核对文件版本，必要时重新定位。Wiki 命中可直达核对来源，过期引用会提供最新原文入口。课程卡片提供 **Open Index** 和 **Open Coverage**，体检报告中的路径可直接打开。
+
+`auto` 和 `keyword` 会联合匹配同一章节内的段落、标题、表格和双语 `aliases`，支持明确写出的缩写、短语首字母以及 `λ` / `\lambda`、`∇` / `\nabla` 等数学符号映射。`mode: "exact"` 按原文大小写逐字查找，保留 1-based 物理行号。笔记修改、移动或删除时增量更新索引。
 
 MCP 客户端可区分 `source_changed` 和 `page_edited`。更新已有页面时，将读取到的目标页 `content_hash` 作为 `expected_page_hash` 传入。创建页面时传入 `null`。发生冲突时，重新读取并合并后再写入。
 
@@ -75,6 +77,8 @@ MCP 连接需在桌面端使用。
 
 **Google Antigravity** 可选择 **Antigravity JSON** 和 **Stdio config** 获取带 `command` 和 `args` 的条目，再将其合并到 `mcp_config.json` 的 `mcpServers`。在 Antigravity IDE 中通过 **MCP Servers → Manage MCP Servers → View raw config** 打开配置。[Antigravity MCP 文档](https://antigravity.google/docs/ide/mcp)
 
+桌面侧栏的 **Test MCP** 通过只读请求检查运行中的 HTTP MCP，显示端点、协商协议、Vault 匹配结果、写权限和索引课程数。Stdio bridge 会向 Obsidian 转发协商版本。若 **Stdio entry** 留空或仍为示例路径，**Stdio config** 会同时展示模板与路径配置提示。
+
 该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Stdio config** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式会读取插件 `data.json` 中的 **Course folders**，也可重复传入 `--course <Vault 相对目录>` 来覆盖保存的根目录并直接以无头模式运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
 
 **T3 Code** 可在本地环境的 MCP 配置中使用以下 `command` 和 `args`；**Claude Desktop** 可通过 **Settings → Developer → Edit Config** 将其合并进 `claude_desktop_config.json` 并完全重启。如果桌面应用的 `PATH` 找不到 `node`，请填写 Node.js 可执行文件的绝对路径：
@@ -100,6 +104,29 @@ codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to
 ```
 
 MCP 服务共提供 8 个工具：列出课程、检索笔记、读取原文证据与完整表格、查询关联双链、扫描增量变更、写入课程 Wiki 页面以及运行健康检查。仓库附带的 [course-wiki skill](skill/course-wiki/SKILL.md) 为兼容 Skill 的客户端提供了一套“证据优先”的编译与查询工作流。
+
+## 证据和表格分页
+
+- Wiki 搜索结果的 `cited_sources` 包含来源路径、引用时的 hash 和 `current`、`stale` 或 `missing`。使用 `location.evidence_id` 读取当前引用，或使用 `latest.evidence_id` 打开过期引用的最新原文。来源内有章节链接时会优先定位到该章节。
+- `wiki_read_table` 用 `evidence_id` 或 `path` 加 1-based `table_index` 读取。默认最多返回 40 行，小表通常一次返回全部行和 Markdown。请求下一页时，将 `next_row` 传为 0-based `row_start`，并带上 `content_hash`，直到响应不再包含 `next_row`。可用 `limit` 指定上限，最大为 200。较大的响应通过 `content[0].text` 提供 JSON，小响应也提供 `structuredContent`。
+- `structure: "ambiguous"` 或 `"html_table"` 表示无法可靠输出结构化行。按原始行号和表格 evidence ID 阅读 Markdown。`oversized_header` 或 `oversized_row` 给出需要通过 `wiki_read_evidence` 读取的物理行号。只有检查了完整表格才能得出表格结论。
+- 对于超长单行，用同一行号和 `content_hash` 重读并将 `next_char_offset` 传为 `char_offset`。偏移按 UTF-16 计，可用 `max_chars` 缩小读取范围。分页中遇到文件版本变化时，从新版本重新开始。
+
+## Coverage 与跨讲编译
+
+`wiki_verify` 和 BYOK 生成的 `Coverage.md` 报告五组互斥来源。普通导航从 Wiki Index 出发，Coverage 报告链接不参与覆盖计算。
+
+| 字段 | 判定 |
+| --- | --- |
+| `verified_sources` | 可达 Wiki 页引用了当前来源 hash |
+| `stale_sources` | 可达页只登记了旧版来源 hash |
+| `unreachable_sources` | 来源仅被孤立概念页登记引用 |
+| `linked_only_sources` | 可达页仅有普通链接，例如同周 Quiz |
+| `uncovered_sources` | 没有登记引用，也没有来自可达页的链接 |
+
+BYOK 的逐讲生成页位于 `Wiki/Compiled/`，它的生成状态与外部 MCP 登记的引用独立。编译会更新受管区块，并保留区块外的手写内容。旧版受管区块仍可增量更新，检测到区块内有手写改动时会提示人工复核。
+
+外部 MCP 可为同一个概念页调用 `wiki_write_page`，传入稳定的 `section_id`、可选的 `section_title`、该讲的 `cited_sources`，以及当前 `expected_page_hash`（新页传 `null`）。每个区块分别记录来源版本。要让 BYOK 也更新同一个概念页，在它的 Frontmatter 添加来源路径，例如 `course_wiki_sources: ["Courses/CS101/Lecture 1.md", "Courses/CS101/Lecture 2.md"]`。BYOK 为每个来源更新单独的 `source-<SHA-256 of Vault-relative source path>` 区块。两种方式可以使用同一 ID 共享区块，也可以分别维护区块。
 
 ## 开发与测试
 

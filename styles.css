@@ -7,10 +7,14 @@
 .course-wiki-config-hint { align-items: center; color: var(--text-muted); display: flex; font-size: var(--font-ui-smaller); gap: 6px; justify-content: space-between; margin-bottom: 4px; }
 .course-wiki-config { box-sizing: border-box; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); min-height: 110px; resize: vertical; width: 100%; }
 .course-wiki input[type="search"] { width: 100%; }
-.course-wiki-search-scope { margin-top: 6px; max-width: 100%; }
 .course-wiki-results { display: grid; gap: 6px; margin-top: 6px; }
 .course-wiki-hit { align-items: flex-start; display: flex; flex-direction: column; gap: 3px; height: auto; overflow-wrap: anywhere; padding: 8px; text-align: left; white-space: normal; width: 100%; }
-.course-wiki-hit span { color: var(--text-muted); display: block; font-size: var(--font-ui-smaller); font-weight: normal; }
+.course-wiki-hit > span { color: var(--text-muted); display: block; font-size: var(--font-ui-smaller); font-weight: normal; }
+.course-wiki-excerpt { white-space: pre-line; }
+.course-wiki-match { background: var(--text-highlight-bg); color: var(--text-normal); }
+.course-wiki-source, .course-wiki-report button { height: auto; max-width: 100%; overflow-wrap: anywhere; text-align: left; white-space: normal; }
+.course-wiki-source { margin-top: 4px; }
+.course-wiki-mcp-result:not(:empty) { margin-top: 8px; overflow-wrap: anywhere; }
 .course-wiki-report { overflow-wrap: anywhere; }
 
 .course-wiki-panel { min-width: 0; overflow-wrap: anywhere; }
@@ -19,7 +23,9 @@
 
 .is-mobile .course-wiki input[type="search"],
 .is-mobile .course-wiki button,
-.is-mobile .course-wiki select { min-height: 44px; }
+.is-mobile .course-wiki select,
+.is-mobile .course-wiki summary { min-height: 44px; }
+.is-mobile .course-wiki summary { padding-block: 10px; }
 .is-mobile .course-wiki-actions > * { flex: 1 1 auto; white-space: normal; }
 
 @media (max-width: 400px) {

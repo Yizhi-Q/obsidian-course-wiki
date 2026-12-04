@@ -2,7 +2,7 @@ import { abortAfter, checkAbort } from "./abort.ts";
 import { decode, hash } from "./bytes.ts";
 import { normalizeWikiLinkPaths } from "./markdown-parser.ts";
 import { assertPageVersion, pageVersion } from "./page-version.ts";
-import { basename } from "./vault-path.ts";
+import { basename, relativePath } from "./vault-path.ts";
 import type { CourseWiki } from "./course-wiki.ts";
 import { indexTitle, isSource, removedSourceMarker, type Note, type WikiState } from "./vault-scanner.ts";
 
@@ -121,7 +121,6 @@ export class LlmCompiler {
     const compiled: string[] = [];
     const removed: string[] = [];
     const failed: { path: string; reason: string }[] = [];
-    const changed = new Set([...changes.added, ...changes.modified]);
     const sourceChanged = new Set(changes.source_changed);
     const pageEdited = new Set(changes.page_edited);
     const deleted = new Set(changes.deleted);
@@ -134,10 +133,25 @@ export class LlmCompiler {
       assertPageVersion(path, pageVersion(buffer), expected);
       return { text: buffer ? decode(buffer) : "", expected };
     };
-    const save = async (name: string, next: ReturnType<typeof section>, expected: string | null, citations?: { path: string; content_hash: string }[]) => {
+    const save = async (name: string, next: ReturnType<typeof section>, expected: string | null, citations?: { path: string; content_hash: string }[], compiledSource?: string) => {
       checkAbort(signal);
-      await this.wiki.writePage(courseName, name, next.content, citations, expected, { preserveContent: true, managedHash: next.managedHash });
+      await this.wiki.writePage(courseName, name, next.content, citations, expected, { preserveContent: true, managedHash: next.managedHash, compiledSource });
     };
+    const targets = new Map<string, Note[]>();
+    for (const note of course.notes) {
+      const name = note.path.slice(relative.length);
+      if (note.role !== "wiki" || name.startsWith(generated) || name === "Coverage.md" || name === `${indexTitle(courseName)}.md`) continue;
+      for (const raw of new Set(note.parsed.metadata.compileSources ?? [])) {
+        try {
+          const path = relativePath(raw);
+          const source = byPath.get(path);
+          if (!source || !isSource(source)) throw new Error(`Compilation source is missing or outside this course: ${path}`);
+          const pages = targets.get(path) ?? [];
+          if (!pages.includes(note)) pages.push(note);
+          targets.set(path, pages);
+        } catch (error) { failure(note.path, error); }
+      }
+    }
     let providerUnavailable = false;
     for (const note of sources) {
       checkAbort(signal);
@@ -145,13 +159,18 @@ export class LlmCompiler {
       const path = relative + name;
       const existing = byPath.get(path);
       const stored = course.state.pages[path];
-      const rebuild = changed.has(note.path) || sourceChanged.has(path) || (!existing && stored);
-      if (!rebuild && !pageEdited.has(path)) continue;
+      const owned = stored?.compiled_source === note.path || (!stored?.compiled_source && existing?.parsed.lines.includes(automaticMarker));
+      const legacySources = stored?.base_sources ?? stored?.sources;
+      const rebuild = !existing || !owned || legacySources?.[note.path] !== note.content_hash;
+      const section_id = `source-${hash(note.path)}`;
+      const pendingTargets = (targets.get(note.path) ?? []).filter(target =>
+        course.state.pages[target.path]?.sections?.[section_id]?.sources[note.path] !== note.content_hash);
+      if (!rebuild && !pageEdited.has(path) && !pendingTargets.length) continue;
       try {
         const { text, expected } = await snapshot(path, existing);
         const title = basename(note.path).replace(/\.md$/i, "");
         const base = generatedBase(expected === null ? null : text, path, title, stored);
-        if (!rebuild || providerUnavailable) continue;
+        if ((!rebuild && !pendingTargets.length) || providerUnavailable) continue;
         onProgress(note.path);
         const related = sources.filter(item => item.path !== note.path && /(quiz|revision|cheatsheet)/.test(item.role) &&
           sharedWeek(note.path.slice(courseName.length + 1), item.path.slice(courseName.length + 1))).map(item => sourceLink(item.path));
@@ -169,8 +188,22 @@ export class LlmCompiler {
           ...(tables.length ? [`## Complete source tables\n\n${tables.join("\n")}`] : []),
           ...(related.length ? [`## Related quiz and revision notes\n\n- ${related.join("\n- ")}`] : []),
         ].join("\n\n");
-        await save(name, section(base, title, content), expected, [{ path: note.path, content_hash: note.content_hash }]);
-        compiled.push(note.path);
+        const citations = [{ path: note.path, content_hash: note.content_hash }];
+        if (rebuild) {
+          await save(name, section(base, title, content), expected, citations, note.path);
+          compiled.push(note.path);
+        }
+        for (const target of pendingTargets) {
+          checkAbort(signal);
+          try {
+            const next = this.wiki.findCourse(courseName).notes.find(candidate => candidate.path === target.path);
+            if (!next) throw new Error("Concept page disappeared");
+            if (next.parsed.metadata.compileSources?.join("\n") !== target.parsed.metadata.compileSources?.join("\n")) {
+              throw new Error("Concept page compilation sources changed. Run compilation again.");
+            }
+            await this.wiki.writePage(courseName, target.path.slice(relative.length), content, citations, next.content_hash, { section_id, section_title: title });
+          } catch (error) { failure(target.path, error); }
+        }
       } catch (error) {
         checkAbort(signal);
         failure(path, error);
@@ -178,11 +211,12 @@ export class LlmCompiler {
       }
     }
     checkAbort(signal);
-    for (const path of changes.source_changed) {
+    for (const path of sourceChanged) {
       checkAbort(signal);
       const page = byPath.get(path);
       const stored = course.state.pages[path];
-      if (!page || !path.startsWith(relative + generated) || !Object.keys(stored.sources).some(source => deleted.has(source))) continue;
+      const ownSources = stored.base_sources ?? stored.sources;
+      if (!page || !path.startsWith(relative + generated) || !Object.keys(ownSources).some(source => deleted.has(source))) continue;
       try {
         const { text, expected } = await snapshot(path, page);
         const base = generatedBase(text, path, "Source removed", stored);
@@ -221,9 +255,13 @@ export class LlmCompiler {
     const health = await this.wiki.verify(courseName);
     const pending = this.wiki.changes(courseName);
     const report = [
-      "## Sources with a Wiki concept link or current citation",
-      ...sources.filter(note => !health.uncovered_sources.includes(note.path)).map(note => `- ${sourceLink(note.path)}`),
-      "## Uncovered sources", ...health.uncovered_sources.map(path => `- ${sourceLink(path)}`),
+      ...([
+        ["Verified sources", "A page reachable from the Wiki Index cites the current source hash.", health.verified_sources],
+        ["Stale sources", "A reachable page cites an older source hash. Review the current source and update the citation.", health.stale_sources],
+        ["Linked-only sources", "A reachable page links to the source. The source has no registered citation.", health.linked_only_sources],
+        ["Unreachable sources", "Only orphan pages cite the source. Link the relevant concept from the Wiki Index.", health.unreachable_sources],
+        ["Uncovered sources", "The source has no registered citation or link from a reachable Wiki page.", health.uncovered_sources],
+      ] as const).flatMap(([title, reason, paths]) => [`## ${title}`, "", reason, "", ...paths.map(path => `- ${sourceLink(path)}`), ""]),
       "## Pending source changes",
       ...[...new Set([...pending.added, ...pending.modified, ...pending.source_changed])].map(path => `- ${sourceLink(path)}`),
       "## Wiki pages edited since their last recorded write",

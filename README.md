@@ -6,7 +6,9 @@ Course Wiki indexes course notes in Obsidian. Use the sidebar to search lectures
 
 By default, each top-level folder containing Markdown is a course. In **Settings → Course Wiki → Course folders**, enter one Vault-relative path per line, such as `Courses/CS101` or `2026/CS101`, then click **Apply course folders**. The preview shows each course name, path, note count and Wiki output folder. When you set course folders, only those roots are indexed. Each course writes to its own `<courseRoot>/Wiki/` folder. Clear the list to restore automatic discovery. The index uses paths, headings, and frontmatter to classify notes, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, and review course health. On desktop, the sidebar also offers MCP configuration.
 
-Version 0.3.0 updates the index incrementally when notes change, move or are deleted. BYOK compilation replaces only the content between `<!-- course-wiki:start -->` and `<!-- course-wiki:end -->`. Keep personal notes and comments outside those markers. If a source is deleted, the compiler removes its generated claims and keeps personal notes. Older generated pages with manual edits are preserved and flagged for review in `Coverage.md`.
+The **1.0.0** sidebar follows the active note's course by default. Choose any course or **All courses**, then narrow by Wiki, Lecture, Quiz, Lab, Revision, Table, or frontmatter tag. Use **Course Wiki: Focus course search** from the command palette or assign it a hotkey. Results show headings and highlight matching terms. Use the arrow keys and Enter to jump. Course Wiki checks the source version before opening a result and refreshes moved matches. Wiki hits link directly to registered evidence, including the latest original for stale citations. Course cards open the Index and Coverage pages, and paths in the health report are clickable.
+
+`auto` and `keyword` match terms across lines in the same paragraph, headings, tables, and bilingual `aliases`. They recognise explicit abbreviations, phrase initials, and math equivalents such as `λ` / `\lambda` and `∇` / `\nabla`. `mode: "exact"` finds case-sensitive literal text at its original 1-based line numbers. The index updates when notes change, move, or are deleted.
 
 MCP clients can distinguish `source_changed` from `page_edited`. Pass the target page's current `content_hash` as `expected_page_hash` when writing an existing page, or pass `null` for a new page. A conflicting edit stops the write until the client re-reads and merges the page.
 
@@ -75,6 +77,8 @@ For a stdio bridge or the headless CLI, run `npm ci && npm run build` from the s
 
 For **Google Antigravity**, select **Antigravity JSON** and **Stdio config** for the `command` and `args` entry. Merge it into `mcpServers` in `mcp_config.json`. In Antigravity IDE, open **MCP Servers → Manage MCP Servers → View raw config**. [Antigravity MCP guide](https://antigravity.google/docs/ide/mcp)
 
+On desktop, **Test MCP** checks the running HTTP endpoint with read-only requests and shows the negotiated protocol, Vault match, write permission, and indexed course count. The stdio bridge forwards the negotiated protocol version to Obsidian. If **Stdio entry** is empty or still an example, **Stdio config** shows the template and how to set the path.
+
 The entry checks for a running Obsidian MCP endpoint serving the same vault when it starts. If found, it bridges requests to Obsidian. Otherwise it indexes the vault directly in headless mode. Pass `--config-dir <vault-relative directory>` if your vault uses a custom configuration folder. The CLI defaults to `.obsidian`, and **Stdio config** uses the folder configured in Obsidian. Pass `--standalone` to always run headless. Headless mode reads **Course folders** from the plugin's `data.json`. You can pass `--course <Vault-relative folder>` repeatedly to override the saved roots and run headless. Headless mode is read-only unless explicitly started with `--allow-write`. If the Obsidian endpoint requires a token, supply it through the stdio client's `COURSE_WIKI_TOKEN` environment variable.
 
 For **T3 Code**, use the following `command` and `args` in the local environment's MCP configuration. For **Claude Desktop**, merge the entry into `claude_desktop_config.json` via **Settings → Developer → Edit Config**, then fully restart Claude Desktop. Use an absolute path to the Node.js executable if the desktop app's `PATH` cannot find `node`.
@@ -100,6 +104,29 @@ codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to
 ```
 
 The MCP server exposes eight tools for listing courses, searching, reading evidence and tables, finding related notes, scanning changes, writing wiki pages, and running health checks. The included [course-wiki skill](skill/course-wiki/SKILL.md) provides an evidence-first workflow for compatible clients.
+
+## Evidence and table pagination
+
+- Wiki search hits include `cited_sources` with each path, cited hash, and `current`, `stale`, or `missing` status. Read `location.evidence_id` for current citations or `latest.evidence_id` for the current original behind a stale citation. Links to original headings provide a more precise location.
+- Call `wiki_read_table` with an `evidence_id` or a `path` and 1-based `table_index`. The default page holds up to 40 rows, so small tables usually return all rows and the source Markdown in one call. Pass `next_row` as the next 0-based `row_start` together with `content_hash`. Continue until there is no `next_row`. Set `limit` to cap rows per call, up to 200. Larger responses carry JSON in `content[0].text`. Small responses also provide `structuredContent`.
+- A table marked `structure: "ambiguous"` or `"html_table"` is available as original Markdown with physical line numbers. Use `wiki_read_evidence` for an `oversized_header` or `oversized_row`, whose values are physical line numbers. Inspect the complete table before making a claim about it.
+- For a long evidence line, read the same line with `content_hash` and pass `next_char_offset` as `char_offset`. Offsets use UTF-16 units and `max_chars` sets the slice budget. Restart pagination if the source version changes.
+
+## Coverage and multi-lecture concepts
+
+`wiki_verify` and the BYOK-generated `Coverage.md` separate sources into five groups. Navigation starts at the Wiki Index. Links in the Coverage report itself do not count toward reachability or coverage.
+
+| Field | Meaning |
+| --- | --- |
+| `verified_sources` | A reachable page cites the current source hash |
+| `stale_sources` | Reachable pages cite only older versions of the source |
+| `unreachable_sources` | Only orphan concept pages register a citation to the source |
+| `linked_only_sources` | A reachable page links to the source without a registered citation, such as a same-week quiz |
+| `uncovered_sources` | No registered citation or link from a reachable page |
+
+BYOK tracks lecture pages in `Wiki/Compiled/` separately from citations registered by an external MCP client. It updates managed blocks and preserves handwritten content outside them. Existing managed blocks still work. BYOK flags edits inside managed blocks for review.
+
+To update one lecture's section on a shared concept page, call `wiki_write_page` with a stable `section_id`, optional `section_title`, that section's `cited_sources`, and the current `expected_page_hash` (or `null` for a new file). Each section records its own source versions. To opt a concept page into BYOK updates, put the source paths in its frontmatter, for example `course_wiki_sources: ["Courses/CS101/Lecture 1.md", "Courses/CS101/Lecture 2.md"]`. BYOK writes one `source-<SHA-256 of Vault-relative source path>` section per source. An external client can use the same ID to share that section or choose a separate ID.
 
 ## Development
 

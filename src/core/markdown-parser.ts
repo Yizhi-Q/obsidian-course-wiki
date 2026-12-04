@@ -27,6 +27,7 @@ export interface MarkdownTable {
   rows: string[][];
   line_start: number;
   line_end: number;
+  structure?: "ambiguous" | "html_table";
 }
 
 function strings(value: unknown): string[] {
@@ -35,25 +36,58 @@ function strings(value: unknown): string[] {
 }
 
 function tableCells(line: string) {
+  line = line.trim();
   const cells: string[] = [];
   let cell = "";
-  let escaped = false;
   let hasDelimiter = false;
-  for (const character of line.trim()) {
-    if (character === "|" && !escaped) {
+  for (let offset = 0; offset < line.length;) {
+    const character = line[offset];
+    if (character === "`" || character === "$") {
+      let width = 1;
+      while (line[offset + width] === character) width++;
+      const end = inlineEnd(line, offset, width);
+      if (end !== undefined) {
+        cell += line.slice(offset, end);
+        offset = end;
+        continue;
+      }
+      cell += line.slice(offset, offset + width);
+      offset += width;
+      continue;
+    }
+    if (character === "\\" && offset + 1 < line.length) {
+      cell += line.slice(offset, offset + 2);
+      offset += 2;
+      continue;
+    }
+    if (character === "|") {
       cells.push(cell.trim());
       cell = "";
       hasDelimiter = true;
     } else {
       cell += character;
     }
-    escaped = character === "\\" && !escaped;
+    offset++;
   }
   cells.push(cell.trim());
   if (!hasDelimiter) return null;
   if (cells[0] === "") cells.shift();
   if (cells.at(-1) === "" && !cell) cells.pop();
   return cells;
+}
+
+function inlineEnd(line: string, start: number, width: number) {
+  const delimiter = line[start];
+  if (delimiter === "$" && width > 2) return undefined;
+  for (let offset = start + width; offset < line.length; offset++) {
+    if (delimiter === "$" && line[offset] === "\\") { offset++; continue; }
+    if (line[offset] !== delimiter) continue;
+    let end = offset + 1;
+    while (line[end] === delimiter) end++;
+    if (end - offset === width) return end;
+    offset = end - 1;
+  }
+  return undefined;
 }
 
 function parseDocument(text: string, onLinkPath?: (line: number, offset: number, path: string) => void) {
@@ -71,19 +105,31 @@ function parseDocument(text: string, onLinkPath?: (line: number, offset: number,
       if (value && typeof value === "object" && !Array.isArray(value)) frontmatter = value as typeof frontmatter;
     } catch { /* Invalid frontmatter does not prevent body indexing. */ }
   }
+  const compileSources = strings(frontmatter.course_wiki_sources);
   const metadata = {
     course: strings(frontmatter.course)[0],
     type: strings(frontmatter.type)[0],
     tags: strings(frontmatter.tags),
     aliases: strings(frontmatter.aliases ?? frontmatter.alias),
+    ...(compileSources.length ? { compileSources } : {}),
   };
   let fence: string | undefined;
   let comment = false;
   let table: MarkdownTable | undefined;
+  let htmlTable: MarkdownTable | undefined;
+  let htmlDepth = 0;
+  const tableDepthChange = (line: string) => [...line.matchAll(/<(\/?)table(?=\s|>|$)/gi)]
+    .reduce((depth, match) => depth + (match[1] ? -1 : 1), 0);
   for (let i = end + 1; i < lines.length; i++) {
     const raw = lines[i];
     // Keep physical line numbers for tables and links inside Obsidian callouts.
     const line = raw.replace(/^(?: {0,3}>[ \t]?)+/, "");
+    if (htmlTable) {
+      htmlTable.line_end = i + 1;
+      htmlDepth += tableDepthChange(line);
+      if (htmlDepth <= 0) htmlTable = undefined;
+      continue;
+    }
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
@@ -101,6 +147,14 @@ function parseDocument(text: string, onLinkPath?: (line: number, offset: number,
       if (segment === "%%") comment = !comment;
       else if (!comment) visible += segment;
       linkText += comment || segment === "%%" ? " ".repeat(segment.length) : segment;
+    }
+    if (/^\s*<table(?:\s|>|$)/i.test(visible)) {
+      const html: MarkdownTable = { table_index: tables.length + 1, heading: stack.at(-1)?.title ?? null, headers: [], rows: [], line_start: i + 1, line_end: i + 1, structure: "html_table" };
+      tables.push(html);
+      htmlDepth = tableDepthChange(visible);
+      if (htmlDepth > 0) htmlTable = html;
+      table = undefined;
+      continue;
     }
     const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/.exec(visible);
     const setext = /^ {0,3}(=+|-+)\s*$/.exec(line);
@@ -133,15 +187,19 @@ function parseDocument(text: string, onLinkPath?: (line: number, offset: number,
     const block = /(?:^|\s)\^([\w-]+)\s*$/.exec(visible);
     if (block) blocks.add(block[1]);
     const cells = tableCells(visible);
-    if (table && !heading && cells && cells.length) {
-      table.rows.push(cells);
+    if (table && !heading && cells) {
+      if (cells.length !== table.headers.length) {
+        table.structure = "ambiguous";
+        table.rows.length = 0;
+      } else if (!table.structure) table.rows.push(cells);
       table.line_end = i + 1;
       continue;
     }
     table = undefined;
     const separator = cells && i + 1 < lines.length ? tableCells(lines[i + 1].replace(/^(?: {0,3}>[ \t]?)+/, "")) : null;
-    if (cells?.length && separator?.length === cells.length && separator.every(cell => /^:?-+:?$/.test(cell))) {
+    if (cells?.length && separator?.length && separator.every(cell => /^:?-+:?$/.test(cell))) {
       table = { table_index: tables.length + 1, heading: stack.at(-1)?.title ?? null, headers: cells, rows: [], line_start: i + 1, line_end: i + 2 };
+      if (separator.length !== cells.length) table.structure = "ambiguous";
       tables.push(table);
       i++;
     }

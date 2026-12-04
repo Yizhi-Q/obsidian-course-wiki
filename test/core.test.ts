@@ -72,10 +72,10 @@ void test("classification, bilingual search, exact text offsets, and versioned e
   assert.deepEqual([read.line_start, read.line_end], [7, 9]);
   const hit = wiki.search({ query: "Swin", role: "table", mode: "exact" })[0];
   const table = await wiki.reader.table({ evidence_id: hit.evidence_id });
-  assert.ok("rows" in table && table.rows.length === 3 && table.context_before.includes("Accuracy in %"));
+  assert.ok("rows" in table && table.rows.length === 3 && "context_before" in table && typeof table.context_before === "string" && table.context_before.includes("Accuracy in %"));
   assert.deepEqual([hit.line_start, table.line_start, table.line_end, table.table_index], [15, 12, 16, 1]);
   const byIndex = await wiki.reader.table({ path: lecture, table_index: 1 });
-  assert.ok("markdown" in byIndex);
+  assert.ok("markdown" in byIndex && "markdown" in table);
   assert.equal(byIndex.markdown, table.markdown);
   await data.write(lecture, original.replace("94", "92"));
   assert.equal((await wiki.reader.read({ evidence_id: hit.evidence_id })).freshness, "stale");
@@ -462,4 +462,202 @@ void test("compiler refuses an occupied output path and protects concurrent Inde
   assert.deepEqual(second.failed.map(item => item.path), names.map(name => wikiPath + name));
   assert.ok(second.failed.every(item => /Wiki page conflict/.test(item.reason)));
   for (const name of names) assert.equal(await readFile(join(data.root, wikiPath + name), "utf8"), "# A concurrent manual report edit");
+});
+
+void test("paragraph ranking, bilingual aliases, initials and symbol hits preserve their supporting excerpts", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const path = "DEMO303/Lecture 1.md";
+  const filler = "background ".repeat(75);
+  const source = [
+    "---", 'aliases: ["Dual Descent", "对偶下降"]', "tags: [optimise, math]", "---",
+    "# Optimisation", "A proximal threshold controls the step.", filler + "Use λ for the shrinkage parameter.",
+    "", "This model uses support vector machines for classification.",
+    "", "线性判别分析（LDA） and Principal Component Analysis (PCA).",
+    "", "Use $\\theta$, $\\alpha$, $\\beta$, $\\gamma$, $\\sigma$, $\\mu$, $\\nabla$ and $\\sum$.",
+    "", "## Momentum", "", "Convergence requires a bounded spectrum.", "",
+  ].join("\r\n");
+  await data.write(path, source);
+  await data.write("DEMO303/Lecture 2.md", "# Separate concepts\nproximal threshold\n\nλ");
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  for (const mode of ["keyword", "auto"] as const) {
+    const hit = wiki.search({ query: "proximal threshold \\lambda", mode, role: "lecture", course: "DEMO303" })[0];
+    assert.equal(hit.path, path);
+    assert.deepEqual([hit.line_start, hit.line_end, hit.heading], [6, 7, "Optimisation"]);
+    assert.match(hit.excerpt, /proximal threshold/);
+    assert.match(hit.excerpt, /λ/);
+    assert.ok(hit.excerpt.length <= 400);
+    assert.ok(hit.matches.some(({ start, end, term }) => term === "\\lambda" && hit.excerpt.slice(start, end) === "λ"));
+  }
+  const crossHeading = wiki.search({ query: "Momentum spectrum", mode: "keyword", course: "DEMO303" })[0];
+  assert.deepEqual([crossHeading.line_start, crossHeading.line_end], [15, 17]);
+  for (const [query, excerpt] of [
+    ["SVM", /support vector machines/], ["LDA", /线性判别分析/], ["PCA", /Principal Component Analysis/],
+    ["对偶下降", /对偶下降/], ["DD", /Dual Descent/], ["θ α β γ σ μ ∇ ∑", /\\theta.*\\sum/],
+  ] as const) {
+    const hit = wiki.search({ query, mode: "keyword", tag: "#OPTIMISE" })[0];
+    assert.equal(hit?.path, path, query);
+    assert.match(hit.excerpt, excerpt);
+  }
+  assert.deepEqual(wiki.search({ query: "proximal", tag: "missing", mode: "keyword" }), []);
+  assert.deepEqual(wiki.search({ query: "\\lambda", mode: "exact" }), []);
+  const exact = wiki.search({ query: `\r\n${filler.slice(0, 90)}`, mode: "exact" })[0];
+  assert.deepEqual([exact.line_start, exact.line_end], [6, 7]);
+  assert.equal(exact.excerpt, `\n${filler.slice(0, 90)}`);
+});
+
+void test("reachable current, stale, linked-only, orphan and uncovered sources are distinct", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "DEMO303";
+  const [current, stale, quiz, orphan, uncovered] = ["Lecture 1", "Lecture 2", "Quiz 2", "Lecture 3", "Lecture 4"].map(name => `${course}/${name}.md`);
+  for (const path of [current, stale, quiz, orphan, uncovered]) await data.write(path, "# Overview\nIntro\n\n## Reference\nSupporting evidence. ^support");
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const page = await wiki.writePage(course, "Concepts/Common.md", "# Common Concept\n[[Lecture 1#^support]]\n" +
+    [stale, quiz].map(path => `[[${path}#Reference]]`).join("\n"), [current, stale]);
+  await wiki.writePage(course, "Orphan.md", "# Orphan claim", [orphan]);
+  await wiki.writePage(course, "Coverage.md", `[[Orphan]]\n[[${uncovered}]]`);
+  await wiki.writePage(course, "00 - DEMO303 Wiki Index.md", "[[Concepts/Common]]\n[[Coverage]]");
+  const latest = "# Overview\nIntro\nMore material\n\n## Reference\nChanged evidence.";
+  await data.write(stale, latest);
+  await wiki.refreshPaths([{ path: stale }]);
+  const report = await wiki.verify(course);
+  assert.deepEqual(report.verified_sources, [current]);
+  assert.deepEqual(report.stale_sources, [stale]);
+  assert.deepEqual(report.linked_only_sources, [quiz]);
+  assert.deepEqual(report.unreachable_sources, [orphan]);
+  assert.deepEqual(report.uncovered_sources, [uncovered]);
+  assert.deepEqual(report.uncovered_lectures, [uncovered]);
+  assert.deepEqual(report.orphan_pages, [`${course}/Wiki/Orphan.md`]);
+  const sources = () => wiki.search({ query: "Common Concept", role: "wiki" }).find(hit => hit.path === page.path)?.cited_sources;
+  const refs = sources();
+  assert.equal(refs?.length, 2);
+  assert.equal(refs[0].status, "current");
+  assert.equal(refs[0].location?.line_start, 5);
+  assert.equal(refs[0].location?.block, "support");
+  assert.equal(refs[1].status, "stale");
+  assert.equal(refs[1].latest?.line_start, 5);
+  assert.equal(refs[1].latest?.content_hash, hash(latest));
+  const evidence = await wiki.reader.read({ evidence_id: refs[1].latest?.evidence_id });
+  assert.ok("text" in evidence && evidence.text.includes("Changed evidence"));
+  await unlink(join(data.root, stale));
+  await wiki.refreshPaths([{ path: stale, removed: true }]);
+  assert.deepEqual(sources()?.[1], { path: stale, cited_hash: refs[1].cited_hash, status: "missing" });
+  const compiler = new LlmCompiler(wiki, { apiKey: "demo-key", baseUrl: "https://example.invalid", model: "fixture" },
+    async () => ({ ok: false, status: 429, json: () => Promise.resolve({}) }));
+  await compiler.compile(course);
+  const coverage = await readFile(join(data.root, course, "Wiki/Coverage.md"), "utf8");
+  for (const title of ["Verified sources", "Stale sources", "Linked-only sources", "Unreachable sources", "Uncovered sources"]) {
+    assert.ok(coverage.includes(`## ${title}`), title);
+  }
+  for (const path of [current, quiz, orphan, uncovered]) assert.ok(coverage.includes(`[[${path.slice(0, -3)}]]`));
+  assert.ok(coverage.startsWith("[[Orphan]]\n"));
+});
+
+void test("CRLF formula cells, row cursors, ambiguous and HTML tables, and long-line cursors", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const path = "DEMO303/Lecture Tables.md";
+  const line = "a".repeat(47_999) + "🌱" + "b".repeat(1000);
+  const rows = ["| $|x|$ | `a|b` |", "| $\\|w\\|_2$ | $$P(A|B)$$ |", "| $P(A|B)$ | ``a ` | b`` |",
+    ...Array.from({ length: 42 }, (_, i) => `| Item ${i + 4} | Outcome ${i + 4} |`)];
+  const content = [
+    "# Formula tables", "", "| Expression | Meaning |", "| --- | --- |", ...rows,
+    "", "| Col A | Col B |", "| --- | --- |", "| one | two | stray |", "",
+    "<table class=\"sample\">", "<tr><td>A</td><td>B</td></tr>", "</table>", "", line,
+  ].join("\r\n");
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await data.write(path, content);
+  await wiki.refresh();
+  const first = await wiki.reader.table({ path, table_index: 1 });
+  assert.ok("rows" in first && "next_row" in first);
+  assert.deepEqual(first.headers, ["Expression", "Meaning"]);
+  assert.deepEqual(first.rows.slice(0, 3), [
+    ["$|x|$", "`a|b`"], ["$\\|w\\|_2$", "$$P(A|B)$$"], ["$P(A|B)$", "``a ` | b``"],
+  ]);
+  assert.deepEqual([first.line_start, first.line_end, first.total_rows, first.returned_rows, first.next_row, first.truncated], [3, 49, 45, 40, 40, true]);
+  const last = await wiki.reader.table({ path, table_index: 1, row_start: first.next_row, content_hash: first.content_hash, limit: 5 });
+  assert.ok("rows" in last);
+  assert.deepEqual([last.returned_rows, last.truncated, "next_row" in last], [5, false, false]);
+  assert.deepEqual(last.rows.at(-1), ["Item 45", "Outcome 45"]);
+  for (const [index, structure, start, end] of [[2, "ambiguous", 51, 53], [3, "html_table", 55, 57]] as const) {
+    const result = await wiki.reader.table({ path, table_index: index });
+    assert.ok("structure" in result && "markdown" in result);
+    assert.deepEqual([result.structure, result.line_start, result.line_end, result.rows], [structure, start, end, []]);
+    assert.equal(result.markdown, content.split("\r\n").slice(start - 1, end).join("\n"));
+  }
+  const page = await wiki.reader.read({ path, line_start: 59 });
+  assert.ok("text" in page && "next_char_offset" in page);
+  assert.deepEqual([page.line_start, page.line_end, page.next_char_offset, page.truncated], [59, 59, 47_999, true]);
+  const continuation = await wiki.reader.read({ evidence_id: page.evidence_id, char_offset: 47_999, content_hash: page.content_hash });
+  assert.ok("text" in continuation);
+  assert.equal(page.text + continuation.text, line);
+  assert.equal(continuation.truncated, false);
+  const one = await wiki.reader.read({ path, line_start: 59, char_offset: 47_999, max_chars: 1 });
+  assert.ok("text" in one && one.text === "🌱");
+  await data.write(path, content.replace("Item 45", "Changed item"));
+  for (const result of [
+    await wiki.reader.table({ path, table_index: 1, row_start: 40, content_hash: first.content_hash }),
+    await wiki.reader.read({ path, line_start: 59, char_offset: 47_999, content_hash: page.content_hash }),
+  ]) {
+    assert.equal(result.freshness, "stale");
+    assert.ok("reason" in result && /Re-read/.test(result.reason ?? ""));
+    assert.ok(!("rows" in result) && !("text" in result));
+  }
+});
+
+void test("managed section updates preserve surrounding CRLF and other citations; BYOK compiles externally cited sources", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "DEMO303";
+  const [sourceA, sourceB] = [`${course}/Lecture A.md`, `${course}/Lecture B.md`];
+  const [path, relative] = [`${course}/Wiki/Concepts/Shared.md`, "Concepts/Shared.md"];
+  await data.write(sourceA, "# Source A\nAssumption A.");
+  await data.write(sourceB, "# Source B\nAssumption B.");
+  const manual = `---\r\ncourse_wiki_sources: ["${sourceA}", "${sourceB}"]\r\n---\r\n# Shared concept\r\nHandwritten note  \r\n`;
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const external = await wiki.writePage(course, relative, manual, [sourceA], null);
+  const section_id = "external-lecture-b";
+  const b = await wiki.writePage(course, relative, "Condition B.", [sourceB], external.content_hash, { section_id, section_title: "External notes" });
+  assert.equal((await wiki.writePage(course, relative, "Condition B.", [sourceB], b.content_hash, { section_id, section_title: "External notes" })).content_hash, b.content_hash);
+  await assert.rejects(wiki.writePage(course, relative, "No CAS", [], undefined, { section_id }), /expected_page_hash/);
+  await assert.rejects(wiki.writePage(course, relative, "Wrong snapshot", [], external.content_hash, { section_id }), /changed/i);
+  assert.ok(wiki.changes(course).unchanged.includes(sourceA));
+  const summaries: string[] = [];
+  const request: ChatRequest = async (_url, { body }) => {
+    assert.ok(typeof body === "string");
+    const payload = JSON.parse(body) as { messages: { content: string }[] };
+    const { source } = JSON.parse(payload.messages[1].content) as { source: string };
+    summaries.push(source);
+    return { ok: true, status: 200, json: () => Promise.resolve({ choices: [{ message: { content: "Supported conditions from this lecture." } }] }) };
+  };
+  const compiler = new LlmCompiler(wiki, { baseUrl: "https://example.invalid", apiKey: "demo-key", model: "fixture" }, request);
+  assert.deepEqual((await compiler.compile(course)).compiled, [sourceA, sourceB]);
+  const text = await readFile(join(data.root, path), "utf8");
+  assert.ok(text.startsWith(manual));
+  assert.ok(text.includes("## External notes\r\n\r\nCondition B."));
+  for (const source of [sourceA, sourceB]) {
+    assert.ok(text.includes(`<!-- course-wiki:section-start source-${hash(source)} -->`));
+    const state = wiki.findCourse(course).state;
+    assert.equal(state.pages[`${course}/Wiki/Compiled/${source.split("/").at(-1)}`].compiled_source, source);
+  }
+  assert.deepEqual((await compiler.compile(course)).compiled, []);
+  assert.deepEqual(summaries, [sourceA, sourceB]);
+  const edited = text.replace("Condition B.", "Manual edit in external block.");
+  await data.write(path, edited);
+  await wiki.refreshPaths([{ path }]);
+  await assert.rejects(wiki.writePage(course, relative, "Replacement", [], hash(edited), { section_id }), /Manual review/);
+  await data.write(sourceB, "# Source B\nNew assumptions.");
+  assert.deepEqual((await compiler.compile(course)).compiled, [sourceB]);
+  const after = await readFile(join(data.root, path), "utf8");
+  assert.ok(after.startsWith(manual) && after.includes("Manual edit in external block."));
+  const state = wiki.findCourse(course).state.pages[path];
+  assert.equal(state.sections?.[section_id].sources[sourceB], hash("# Source B\nAssumption B."));
+  assert.equal(state.sections?.[`source-${hash(sourceB)}`].sources[sourceB], hash("# Source B\nNew assumptions."));
+  const hit = wiki.search({ query: "Shared concept", role: "wiki", course })[0];
+  assert.deepEqual(hit.cited_sources?.filter(source => source.path === sourceB).map(source => source.status).sort(), ["current", "stale"]);
+  assert.equal((await wiki.verify(course)).source_changed.includes(path), true);
 });
