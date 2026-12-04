@@ -7,7 +7,7 @@ import type { VaultChange } from "../core/vault-scanner.ts";
 import { vaultPath } from "../core/vault-path.ts";
 import type { HttpMcp } from "../mcp/http.ts";
 import { errorMessage, Protocol } from "../mcp/protocol.ts";
-import { bridgeRoot, mcpConfig } from "../mcp/config.ts";
+import { bridgeRoot, mcpConfig, type McpConfigFormat } from "../mcp/config.ts";
 import { defaults, WikiSettingTab, type WikiSettings } from "./settings.ts";
 import { requestChat } from "./chat-request.ts";
 import { loadHttpRuntime } from "./desktop-http.ts";
@@ -258,7 +258,7 @@ export default class CourseWikiPlugin extends Plugin {
     await this.app.workspace.revealLeaf(leaf);
   }
 
-  formatConfig(kind: "stdio" | "http", format: "json" | "codex" = "json") {
+  formatConfig(kind: "stdio" | "http", format: McpConfigFormat = "json") {
     if (!this.root) return undefined;
     return mcpConfig(this.settings, this.root, kind, format, this.app.vault.configDir);
   }

@@ -82,6 +82,14 @@ void test("Windows MCP configurations preserve executable and vault paths as ind
   assert.deepEqual(parse(mcpConfig({ ...settings, nodeCommand: "" }, root, "stdio", "json", "Custom Config")),
     { type: "stdio", command: "node", args: [...expected, "--config-dir", "Custom Config"] });
   assert.deepEqual(parse(mcpConfig(settings, root, "http", "json")), { type: "http", url: "http://127.0.0.1:37215/mcp" });
+  assert.deepEqual(parse(mcpConfig(settings, root, "http", "antigravity")), { serverUrl: "http://127.0.0.1:37215/mcp" });
+  const authenticated = { ...settings, token: "test-private-token" };
+  assert.deepEqual(parse(mcpConfig(authenticated, root, "http", "antigravity")), {
+    serverUrl: "http://127.0.0.1:37215/mcp", headers: { Authorization: "Bearer YOUR_COURSE_WIKI_TOKEN" },
+  });
+  assert.deepEqual(parse(mcpConfig(authenticated, root, "stdio", "antigravity", "Custom Config")), {
+    command: nodeCommand, args: [...expected, "--config-dir", "Custom Config"], env: { COURSE_WIKI_TOKEN: "YOUR_COURSE_WIKI_TOKEN" },
+  });
 });
 
 type ElementOptions = { text?: string };
@@ -118,7 +126,8 @@ class TFile {
 }
 
 class TFolder {
-  constructor(readonly path: string) {}
+  constructor(readonly path: string, private readonly getChildren: () => (TFile | TFolder)[] = () => []) {}
+  get children() { return this.getChildren(); }
 }
 
 class FileSystemAdapter {
@@ -181,6 +190,10 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     }),
   };
   const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+  const folderAt = (path: string): TFolder => new TFolder(path, () => [
+    ...[...files.keys()].filter(child => parent(child) === path).map(child => new TFile(child)),
+    ...[...folders].filter(child => child && parent(child) === path).map(folderAt),
+  ]);
   const write = (path: string, data: ArrayBuffer) => {
     assert.ok(folders.has(parent(path)), `Missing parent for ${path}`);
     files.set(path, new Uint8Array(data));
@@ -216,8 +229,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
       remove: async (path: string) => { files.delete(path); },
     }),
     getName: () => "Fixture Vault",
-    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : folders.has(path) ? new TFolder(path) : null,
-    getMarkdownFiles: () => [...files.keys()].filter(path => path.endsWith(".md")).map(path => new TFile(path)),
+    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : folders.has(path) ? folderAt(path) : null,
     on: (event: string, handler: (file: TFile | TFolder, oldPath?: string) => unknown) => listeners.set(event, handler),
     createFolder: async (path: string) => {
       assert.ok(folders.has(parent(path)) && !folders.has(path));
@@ -390,7 +402,9 @@ void test("bundled plugin loads and runs the mobile workflow without Node module
     app.failNextStateWrite();
     await assert.rejects(plugin.wiki.writePage("DEMO101", "Concepts/Vision.md", "# Failed edit"), /Simulated state write failure/);
     assert.equal(new TextDecoder().decode(app.files.get(page.path)), "# Vision\n[[Missing note]]");
+    app.listings.length = 0;
     assert.equal((await plugin.wiki.verify("DEMO101")).broken_links[0].target, "Missing note");
+    assert.deepEqual(app.listings, []);
 
     await app.vault.modifyBinary(new TFile(lecture), new TextEncoder().encode(original + "\nNew bilingual evidence 更新").buffer);
     app.flushTimers();
@@ -448,6 +462,12 @@ void test("desktop plugin serves the Vault API index and displays selectable MCP
     const httpBox = sidebar.descendants().find(item => item.tag === "textarea")!;
     assert.ok(httpBox.selected);
     assert.match(httpBox.value, /127\.0\.0\.1/);
+    const format = sidebar.descendants().find(item => item.tag === "select")!;
+    assert.ok(format.descendants().some(item => item.text === "Antigravity JSON"));
+    format.value = "antigravity";
+    format.dispatch("change");
+    const antigravityBox = sidebar.descendants().find(item => item.tag === "textarea")!;
+    assert.match(antigravityBox.value, /"serverUrl": "http:\/\/127\.0\.0\.1:/);
     sidebar.descendants().find(item => item.tag === "button" && item.text === "Hide")!.dispatch("click");
     assert.equal(sidebar.descendants().find(item => item.tag === "textarea"), undefined);
   } finally {
@@ -518,6 +538,8 @@ void test("mobile settings expose searchable folder previews and commands use th
     await app.vault.createFolder(root);
     await app.vault.createBinary(root + "/Lecture.md", new TextEncoder().encode("# Nested lecture").buffer);
   }
+  await app.vault.createFolder("Courses/CS101/Shared assets");
+  await app.vault.createBinary("Courses/CS101/Shared assets/Excluded.md", new TextEncoder().encode("# Excluded").buffer);
   app.setActiveFile("Courses/CS102/Lecture.md");
   runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
   const plugin = new app.module.exports.default();

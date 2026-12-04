@@ -48,6 +48,7 @@ export class Sidebar extends ItemView {
       this.format = configActions.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
       this.format.createEl("option", { value: "json", text: "T3 / Claude JSON" });
       this.format.createEl("option", { value: "codex", text: "Codex TOML" });
+      this.format.createEl("option", { value: "antigravity", text: "Antigravity JSON" });
       this.format.addEventListener("change", () => {
         if (this.configKind) this.showConfig(this.configKind);
       }, { signal: this.events.signal });
@@ -90,7 +91,10 @@ export class Sidebar extends ItemView {
     return button;
   }
 
-  private configFormat() { return this.format?.value === "codex" ? "codex" : "json"; }
+  private configFormat() {
+    const value = this.format?.value;
+    return value === "codex" || value === "antigravity" ? value : "json";
+  }
 
   private showConfig(kind: "stdio" | "http") {
     const panel = this.configPanel;

@@ -281,7 +281,7 @@ export class LinkIndex {
         } catch { /* A symlink or unsafe path is not a valid target. */ }
       }
     }
-    if (!path && target && !target.startsWith(".") && !target.startsWith("/")) {
+    if (!this.native && !path && target && !target.startsWith(".") && !target.startsWith("/")) {
       this.available ??= this.scanner.linkablePaths().then(paths => {
         const byName = new Map<string, string[]>();
         for (const file of paths.sort()) {

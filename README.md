@@ -66,11 +66,14 @@ With Obsidian and Course Wiki running, use the built-in endpoint at `http://127.
 | T3 Code | Add a server called `course-wiki` to the local environment's MCP servers with the URL above, then start a new agent session. See the [T3 Code MCP guide](https://t3code.atomgit.com/en/user/tools.html). |
 | Claude Code | Run `claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp`, then check `/mcp`. See the [Claude Code MCP guide](https://code.claude.com/docs/en/mcp). |
 | Codex | Run `codex mcp add course-wiki --url http://127.0.0.1:37215/mcp`. For a token, use `--bearer-token-env-var COURSE_WIKI_TOKEN` and set that environment variable. |
+| Google Antigravity | Select **Antigravity JSON** and **HTTP config** in the Course Wiki sidebar. Merge the `course-wiki` entry into `mcpServers` in Antigravity's `mcp_config.json`. Replace `YOUR_COURSE_WIKI_TOKEN` if the snippet includes it. [Antigravity MCP guide](https://antigravity.google/docs/ide/mcp) |
 | Claude Desktop | Use the local stdio configuration below to reach this loopback server. |
 
 ### Local stdio bridge and headless mode
 
 For a stdio bridge or the headless CLI, run `npm ci && npm run build` from the source checkout to produce `dist/course-wiki-mcp.mjs`. Keep it at a stable path and run it with Node.js 20 or newer. Set **Stdio entry** in Course Wiki settings to that absolute path before using **Stdio config**.
+
+For **Google Antigravity**, select **Antigravity JSON** and **Stdio config** for the `command` and `args` entry. Merge it into `mcpServers` in `mcp_config.json`. In Antigravity IDE, open **MCP Servers → Manage MCP Servers → View raw config**. [Antigravity MCP guide](https://antigravity.google/docs/ide/mcp)
 
 The entry checks for a running Obsidian MCP endpoint serving the same vault when it starts. If found, it bridges requests to Obsidian. Otherwise it indexes the vault directly in headless mode. Pass `--config-dir <vault-relative directory>` if your vault uses a custom configuration folder. The CLI defaults to `.obsidian`, and **Stdio config** uses the folder configured in Obsidian. Pass `--standalone` to always run headless. Headless mode reads **Course folders** from the plugin's `data.json`. You can pass `--course <Vault-relative folder>` repeatedly to override the saved roots and run headless. Headless mode is read-only unless explicitly started with `--allow-write`. If the Obsidian endpoint requires a token, supply it through the stdio client's `COURSE_WIKI_TOKEN` environment variable.
 

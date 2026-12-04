@@ -136,16 +136,18 @@ export class WikiSettingTab extends PluginSettingTab {
                 const vault = owner.app.vault;
                 const scanner = new VaultScanner(owner.wiki.scanner.store, settings.exclusions, vault.configDir, next);
                 if (!next.length) preview.createDiv({ text: "Automatic top-level discovery" });
-                const counts = new Map<string, number>();
-                for (const file of vault.getMarkdownFiles()) {
-                  const course = scanner.indexesMarkdown(file.path);
-                  if (course) counts.set(course, (counts.get(course) ?? 0) + 1);
-                }
+                const countNotes = (folder: TFolder, course: string): number => folder.children.reduce((count, file) => {
+                  if (file instanceof TFolder) {
+                    return scanner.courseFor(file.path + "/note.md") === course ? count + countNotes(file, course) : count;
+                  }
+                  return count + Number(scanner.indexesMarkdown(file.path) === course);
+                }, 0);
                 for (const folder of next) {
-                  if (!(vault.getAbstractFileByPath(folder) instanceof TFolder) || scanner.courseFor(folder + "/note.md") !== folder) {
+                  const root = vault.getAbstractFileByPath(folder);
+                  if (!(root instanceof TFolder) || scanner.courseFor(folder + "/note.md") !== folder) {
                     throw new Error(`Course folder unavailable: ${folder}`);
                   }
-                  preview.createDiv({ text: `${courseDisplayName(folder)} · ${folder} · ${counts.get(folder) ?? 0} notes · ${folder}/Wiki/` });
+                  preview.createDiv({ text: `${courseDisplayName(folder)} · ${folder} · ${countNotes(root, folder)} notes · ${folder}/Wiki/` });
                 }
                 folders = next;
               } catch (error) {

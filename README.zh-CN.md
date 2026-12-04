@@ -66,11 +66,14 @@ MCP 连接需在桌面端使用。
 | T3 Code | 在本机环境的 MCP Servers 中添加名为 `course-wiki`、URL 为上述地址的服务，然后新开 Agent 会话。详见 [T3 Code MCP 文档](https://t3code.atomgit.com/en/user/tools.html)。 |
 | Claude Code | 运行 `claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp`，再用 `/mcp` 检查连接。详见 [Claude Code MCP 文档](https://code.claude.com/docs/en/mcp)。 |
 | Codex | 运行 `codex mcp add course-wiki --url http://127.0.0.1:37215/mcp`。如设置了 Token，附加 `--bearer-token-env-var COURSE_WIKI_TOKEN` 并配置对应环境变量。 |
+| Google Antigravity | 在 Course Wiki 侧栏选择 **Antigravity JSON** 和 **HTTP config**。将 `course-wiki` 条目合并到 Antigravity 的 `mcp_config.json` 中的 `mcpServers`。如果配置包含 `YOUR_COURSE_WIKI_TOKEN`，请将其替换为实际 Token。[Antigravity MCP 文档](https://antigravity.google/docs/ide/mcp) |
 | Claude Desktop | 使用下方本地 stdio 配置桥接到本机 HTTP 服务。 |
 
 ### 本地 stdio 桥接与无头模式
 
 如需使用 `stdio` 桥接或在 Obsidian 关闭时直接无头运行，请从源码目录执行 `npm ci && npm run build` 生成 `dist/course-wiki-mcp.mjs`，将其放在固定路径并使用 Node.js 20+ 运行。在点击侧边栏的 **Stdio config** 之前，可先在 Course Wiki 设置的 **Stdio entry** 中填入该绝对路径。
+
+**Google Antigravity** 可选择 **Antigravity JSON** 和 **Stdio config** 获取带 `command` 和 `args` 的条目，再将其合并到 `mcp_config.json` 的 `mcpServers`。在 Antigravity IDE 中通过 **MCP Servers → Manage MCP Servers → View raw config** 打开配置。[Antigravity MCP 文档](https://antigravity.google/docs/ide/mcp)
 
 该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Stdio config** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式会读取插件 `data.json` 中的 **Course folders**，也可重复传入 `--course <Vault 相对目录>` 来覆盖保存的根目录并直接以无头模式运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
 
