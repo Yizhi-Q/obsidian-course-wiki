@@ -25,9 +25,13 @@ Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过�
 
 需要 Obsidian 1.8.0 或更高版本。
 
-### 通过 BRAT 安装
+### 通过 Obsidian 社区插件市场安装（推荐）
 
-在 Obsidian 社区插件中安装 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，添加 `Yizhi-Q/obsidian-course-wiki` 为测试插件，选择版本 `0.2.4` 并启用 **Course Wiki**。
+1. 在 Obsidian 中打开 **Settings → Community plugins**（如开启了安全模式请先关闭）。
+2. 点击 **Browse**，搜索 **Course Wiki** 并点击 **Install**。
+3. 安装完成后启用 **Course Wiki**。
+
+也可以直接通过链接在 Obsidian 中打开插件页：[obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki)。
 
 ### 手动安装
 

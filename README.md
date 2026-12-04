@@ -25,9 +25,13 @@ Put each course's Markdown in its own top-level folder, such as `DEMO101/`. Each
 
 Requires Obsidian 1.8.0 or newer on a supported platform.
 
-### BRAT
+### Community plugins (recommended)
 
-Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.2.4`, and enable **Course Wiki**.
+1. Open **Settings → Community plugins** in Obsidian (turn off Restricted mode if needed).
+2. Click **Browse**, search for **Course Wiki**, and select **Install**.
+3. Enable **Course Wiki**.
+
+You can also open the listing directly via [obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki).
 
 ### Manual installation
 
