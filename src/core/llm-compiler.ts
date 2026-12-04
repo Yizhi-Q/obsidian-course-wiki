@@ -1,4 +1,5 @@
-import { basename } from "node:path";
+import { checkAbort } from "./abort.ts";
+import { basename } from "./vault-path.ts";
 import type { CourseWiki } from "./course-wiki.ts";
 import { indexTitle, isSource, removedSourceMarker, type Note } from "./vault-scanner.ts";
 
@@ -76,7 +77,7 @@ export class LlmCompiler {
   }
 
   async compile(courseName: string, onProgress: (message: string) => void = () => {}, signal?: AbortSignal) {
-    signal?.throwIfAborted();
+    checkAbort(signal);
     if (!compilerReady(this.settings)) throw new Error("Configure the LLM API URL, API key and model first");
     const url = endpoint(this.settings.baseUrl.trim());
     await this.wiki.refresh();
@@ -92,7 +93,7 @@ export class LlmCompiler {
     const stale = new Set(changes.stale);
     const deleted = new Set(changes.deleted);
     for (const note of sources) {
-      signal?.throwIfAborted();
+      checkAbort(signal);
       const name = pageName(note);
       const existing = byPath.get(relative + name);
       if (!changed.has(note.path) && !stale.has(relative + name) && (existing || !course.state.pages[relative + name])) continue;
@@ -106,7 +107,7 @@ export class LlmCompiler {
           `- ${sourceLink(note.path, table.heading)} · lines ${table.line_start}–${table.line_end} · ${table.headers.join(" | ")}`);
         const summaries: string[] = [];
         for (const chunk of sourceChunks(note.parsed.lines)) {
-          signal?.throwIfAborted();
+          checkAbort(signal);
           const summary = await this.summarize(url, note, chunk.text, signal);
           summaries.push(`### Source lines ${chunk.start}–${chunk.end}\n\n${summary}`);
         }
@@ -116,18 +117,18 @@ export class LlmCompiler {
           ...(tables.length ? [`## Complete source tables\n\n${tables.join("\n")}`] : []),
           ...(related.length ? [`## Related quiz and revision notes\n\n- ${related.join("\n- ")}`] : []),
         ].join("\n\n") + "\n";
-        signal?.throwIfAborted();
+        checkAbort(signal);
         await this.wiki.writePage(courseName, name, content, [{ path: note.path, content_hash: note.content_hash }]);
         compiled.push(note.path);
       } catch (error) {
-        signal?.throwIfAborted();
+        checkAbort(signal);
         failed.push({ path: note.path, reason: error instanceof Error ? error.message : String(error) });
         if (error instanceof ProviderError) break;
       }
     }
-    signal?.throwIfAborted();
+    checkAbort(signal);
     for (const path of changes.stale) {
-      signal?.throwIfAborted();
+      checkAbort(signal);
       const page = byPath.get(path);
       const stored = course.state.pages[path];
       if (!page?.parsed.lines.includes(automaticMarker) || !path.startsWith(relative + generated)) continue;
@@ -135,7 +136,7 @@ export class LlmCompiler {
       await this.wiki.writePage(courseName, path.slice(relative.length), `# Source removed\n${automaticMarker}\n${removedSourceMarker}\n\nThe original source is no longer in this course.\n`, []);
       removed.push(path);
     }
-    signal?.throwIfAborted();
+    checkAbort(signal);
     const updated = this.wiki.findCourse(courseName);
     const title = indexTitle(courseName);
     const indexPath = `${title}.md`;
@@ -159,18 +160,21 @@ export class LlmCompiler {
       ...failed.map(item => `- Compilation failed for ${sourceLink(item.path)}: ${item.reason.replace(/[<>]/g, "")}`),
       ...removed.map(path => `- Removed unsupported claims from ${sourceLink(path)}`),
     ].join("\n");
-    signal?.throwIfAborted();
+    checkAbort(signal);
     await this.wiki.writePage(courseName, "Coverage.md", section(coverage, "Coverage", report));
     return { compiled, removed, failed, health: await this.wiki.verify(courseName) };
   }
 
   private async summarize(url: string, note: Note, text: string, signal?: AbortSignal) {
-    const timeout = AbortSignal.timeout(60_000);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60_000);
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
     let response: Awaited<ReturnType<ChatRequest>>;
     try {
       response = await this.request(url, {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.settings.apiKey.trim()}` },
-        redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        redirect: "error", signal: controller.signal,
         body: JSON.stringify({
           model: this.settings.model.trim(),
           messages: [
@@ -180,8 +184,11 @@ export class LlmCompiler {
         }),
       });
     } catch {
-      signal?.throwIfAborted();
+      checkAbort(signal);
       throw new ProviderError("Could not connect to the configured LLM endpoint");
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
     }
     if (!response.ok) throw new ProviderError(`LLM returned HTTP ${response.status}`);
     let payload: { choices?: { message?: { content?: unknown }; finish_reason?: string }[] };

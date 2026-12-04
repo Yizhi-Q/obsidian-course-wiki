@@ -4,7 +4,22 @@
 .course-wiki-panel h4 { margin: 0 0 5px; }
 .course-wiki-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .course-wiki input[type="search"] { width: 100%; }
+.course-wiki-search-scope { margin-top: 6px; max-width: 100%; }
 .course-wiki-results { display: grid; gap: 6px; margin-top: 6px; }
 .course-wiki-hit { align-items: flex-start; display: flex; flex-direction: column; gap: 3px; height: auto; overflow-wrap: anywhere; padding: 8px; text-align: left; white-space: normal; width: 100%; }
 .course-wiki-hit span { color: var(--text-muted); display: block; font-size: var(--font-ui-smaller); font-weight: normal; }
 .course-wiki-report { overflow-wrap: anywhere; }
+
+.course-wiki-panel { min-width: 0; overflow-wrap: anywhere; }
+.course-wiki input[type="search"], .course-wiki-actions > * { box-sizing: border-box; min-width: 0; max-width: 100%; }
+.course-wiki-results { grid-template-columns: minmax(0, 1fr); }
+
+.is-mobile .course-wiki input[type="search"],
+.is-mobile .course-wiki button,
+.is-mobile .course-wiki select { min-height: 44px; }
+.is-mobile .course-wiki-actions > * { flex: 1 1 auto; white-space: normal; }
+
+@media (max-width: 400px) {
+  .course-wiki { padding: 8px; }
+  .course-wiki-panel { padding: 8px; }
+}

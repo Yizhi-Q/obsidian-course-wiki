@@ -1,4 +1,4 @@
-import { basename } from "node:path";
+import { basename } from "./vault-path.ts";
 import { evidenceId } from "./evidence-reader.ts";
 import { headingAt, normalize } from "./markdown-parser.ts";
 import type { Note, Role } from "./vault-scanner.ts";

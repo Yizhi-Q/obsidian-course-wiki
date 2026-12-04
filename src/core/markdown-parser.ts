@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { vaultPath } from "./vault-path.ts";
 
 export const splitLines = (text: string) => text.split(/\r\n|\n|\r/);
 export const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
@@ -55,7 +56,7 @@ function tableCells(line: string) {
   return cells;
 }
 
-export function parseMarkdown(text: string) {
+function parseDocument(text: string, onLinkPath?: (line: number, offset: number, path: string) => void) {
   const lines = splitLines(text);
   const headings: Heading[] = [];
   const links: WikiLink[] = [];
@@ -95,9 +96,11 @@ export function parseMarkdown(text: string) {
     }
     if (/^(?: {4}|\t)/.test(line)) { table = undefined; continue; }
     let visible = "";
+    let linkText = "";
     for (const segment of line.split(/(%%)/)) {
       if (segment === "%%") comment = !comment;
       else if (!comment) visible += segment;
+      linkText += comment || segment === "%%" ? " ".repeat(segment.length) : segment;
     }
     const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)/.exec(visible);
     const setext = /^ {0,3}(=+|-+)\s*$/.exec(line);
@@ -112,16 +115,19 @@ export function parseMarkdown(text: string) {
       headings.push(section);
       stack.push(section);
     }
-    const linkText = visible.replace(/(`+)(.*?)\1(?!`)/g, "");
-    for (const match of linkText.matchAll(/(?<!\\)(!)?\[\[([^\]\n]+)\]\]/g)) {
+    linkText = linkText.replace(/(`+)(.*?)\1(?!`)/g, match => " ".repeat(match.length));
+    for (const match of linkText.matchAll(/(!)?\[\[([^\]\n]+)\]\]/g)) {
+      const escaped = linkText[match.index - 1] === "\\";
+      if (escaped && !match[1]) continue;
       const [destination, alias] = match[2].split(/\\?\|/, 2);
       const hash = destination.indexOf("#");
-      const target = (hash < 0 ? destination : destination.slice(0, hash)).trim();
+      const target = hash < 0 ? destination : destination.slice(0, hash);
       const anchor = hash < 0 ? undefined : destination.slice(hash + 1).trim();
+      onLinkPath?.(i, raw.length - line.length + match.index + (match[1] ? 3 : 2), target);
       links.push({
-        target, alias, heading: anchor?.startsWith("^") ? undefined : anchor,
+        target: vaultPath(target.trim()), alias, heading: anchor?.startsWith("^") ? undefined : anchor,
         block: anchor?.startsWith("^") ? anchor.slice(1) : undefined,
-        embed: Boolean(match[1]), line: i + 1,
+        embed: Boolean(match[1]) && !escaped, line: i + 1,
       });
     }
     const block = /(?:^|\s)\^([\w-]+)\s*$/.exec(visible);
@@ -143,8 +149,26 @@ export function parseMarkdown(text: string) {
   return { lines, metadata, headings, links, tables, blocks, frontmatter_end: end + 1 };
 }
 
+export function parseMarkdown(text: string) {
+  return parseDocument(text);
+}
+
+export function normalizeWikiLinkPaths(text: string) {
+  if (!text.includes("\\")) return text;
+  const lines = text.split(/(\r\n|\n|\r)/);
+  parseDocument(text, (line, offset, path) => {
+    const raw = lines[line * 2];
+    lines[line * 2] = raw.slice(0, offset) + vaultPath(path) + raw.slice(offset + path.length);
+  });
+  return lines.join("");
+}
+
 export type ParsedMarkdown = ReturnType<typeof parseMarkdown>;
 
 export function headingAt(document: ParsedMarkdown, line: number) {
-  return document.headings.findLast(heading => heading.line_start <= line && line <= heading.line_end)?.title ?? null;
+  for (let index = document.headings.length - 1; index >= 0; index--) {
+    const heading = document.headings[index];
+    if (heading.line_start <= line && line <= heading.line_end) return heading.title;
+  }
+  return null;
 }

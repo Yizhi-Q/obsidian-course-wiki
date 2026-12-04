@@ -8,6 +8,8 @@ import { parseArgs } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
+import { decode } from "../src/core/bytes.ts";
+import { NodeVaultStore } from "../src/node/vault-store.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { splitLines } from "../src/core/markdown-parser.ts";
 import { fixture, lab, lecture } from "../test/fixture.ts";
@@ -42,18 +44,19 @@ async function vaultSnapshot(root: string, deploying = false) {
 }
 
 async function accept(root: string, usingFixture: boolean) {
-  const settings = await new CourseWiki(root).scanner.readFile(`${plugin}/data.json`);
+  const store = new NodeVaultStore(root);
+  const settings = await store.readFile(`${plugin}/data.json`);
   let exclusions: string[] = [];
   if (settings) {
     try {
-      const saved = JSON.parse(settings.toString("utf8"))?.exclusions;
+      const saved = JSON.parse(decode(settings))?.exclusions;
       if (Array.isArray(saved)) exclusions = saved.filter(item => typeof item === "string");
     } catch {
       // The stdio server also ignores invalid settings JSON.
     }
   }
 
-  const wiki = new CourseWiki(root, exclusions);
+  const wiki = new CourseWiki(store, exclusions);
   await wiki.refresh();
   const courses = wiki.list().map(({ course, notes }) => ({ course, notes }));
   await wiki.refresh();
@@ -119,7 +122,7 @@ try {
 
   if (values["deployment-check"]) {
     const beforeDeploy = await vaultSnapshot(root, true);
-    execFileSync("npm", ["run", "deploy:vault", "--", "--vault", root], { cwd: project, stdio: "inherit" });
+    execFileSync(process.execPath, ["--import", "tsx", "scripts/deploy.ts", "--vault", root], { cwd: project, stdio: "inherit" });
     assert.deepEqual(await vaultSnapshot(root, true), beforeDeploy, "Deployment modified files other than the three plugin assets");
     for (const asset of assets) {
       assert.deepEqual(await readFile(join(root, plugin, asset)), await readFile(join(project, "dist", asset)));

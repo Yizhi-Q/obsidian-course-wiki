@@ -1,4 +1,4 @@
-import { basename, resolve } from "node:path";
+import type { VaultStore } from "./vault-store.ts";
 import { EvidenceReader } from "./evidence-reader.ts";
 import { SearchEngine, type SearchInput } from "./search-engine.ts";
 import { scanChanges, stalePages, VaultScanner, type Course, type Note } from "./vault-scanner.ts";
@@ -18,10 +18,10 @@ export class CourseWiki {
 
   private readonly native?: NativeLinks;
 
-  constructor(root: string, exclusions: string[] = [], native?: NativeLinks, vaultName = basename(resolve(root))) {
+  constructor(store: VaultStore, exclusions: string[] = [], native?: NativeLinks) {
     this.native = native;
-    this.scanner = new VaultScanner(root, exclusions);
-    this.engine = new SearchEngine(vaultName);
+    this.scanner = new VaultScanner(store, exclusions);
+    this.engine = new SearchEngine(store.name);
     this.reader = new EvidenceReader(this.scanner, path => this.notes.get(path), path => this.stale.has(path));
     this.writer = new WikiManager(this.scanner);
   }

@@ -11,12 +11,13 @@ const license = (await Promise.all([
   readFile(new URL("../NOTICE", import.meta.url), "utf8"),
   readFile(new URL("../LICENSE", import.meta.url), "utf8"),
   readFile(join(dirname(require.resolve("yaml/package.json")), "LICENSE"), "utf8"),
+  readFile(join(dirname(require.resolve("@noble/hashes/sha2")), "LICENSE"), "utf8"),
 ])).map(contents => contents.trim()).join("\n\n");
 const licenseBanner = `/*!\n${license}\n*/`;
 await mkdir(dist, { recursive: true });
 const entries = [
-  { source: "obsidian/main.ts", output: "main.js", format: "cjs", target: "node20", external: ["obsidian"] },
-  { source: "mcp/stdio.ts", output: "course-wiki-mcp.mjs", format: "esm", target: "node20", external: [] },
+  { source: "obsidian/main.ts", output: "main.js", format: "cjs", platform: "browser", target: "es2020", external: ["obsidian", "node:*"] },
+  { source: "mcp/stdio.ts", output: "course-wiki-mcp.mjs", format: "esm", platform: "node", target: "node20", external: [] },
 ] as const;
 
 await Promise.all([
@@ -25,7 +26,7 @@ await Promise.all([
       absWorkingDir: project,
       entryPoints: [fileURLToPath(new URL(`../src/${entry.source}`, import.meta.url))],
       outfile: fileURLToPath(new URL(entry.output, dist)),
-      platform: "node",
+      platform: entry.platform,
       target: entry.target,
       format: entry.format,
       bundle: true,
@@ -37,7 +38,7 @@ await Promise.all([
     });
     for (const output of Object.values(result.metafile.outputs)) {
       for (const reference of output.imports) {
-        if (reference.external && !(isBuiltin(reference.path) || [...entry.external].includes(reference.path as "obsidian"))) {
+        if (reference.external && !(isBuiltin(reference.path) || entry.format === "cjs" && reference.path === "obsidian")) {
           throw new Error(`Unexpected runtime dependency: ${reference.path}`);
         }
       }

@@ -7,8 +7,9 @@ import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { bridgeRoot, NodeVaultStore } from "../src/node/vault-store.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
-import { hash } from "../src/core/vault-scanner.ts";
+import { hash } from "../src/core/bytes.ts";
 import { HttpMcp } from "../src/mcp/http.ts";
 import { Protocol } from "../src/mcp/protocol.ts";
 import { fixture, lecture } from "./fixture.ts";
@@ -64,9 +65,10 @@ function startStdio(t: TestContext, root: string, args: string[], env?: Record<s
 test("SDK Streamable HTTP end to end with authorization and write gating", async t => {
   const data = await fixture();
   t.after(data.close);
-  const wiki = new CourseWiki(data.root);
+  const store = new NodeVaultStore(data.root);
+  const wiki = new CourseWiki(store);
   let writeEnabled = false;
-  const http = new HttpMcp(new Protocol(wiki, () => writeEnabled), hash(await wiki.scanner.canonicalRoot()));
+  const http = new HttpMcp(new Protocol(wiki, () => writeEnabled), hash(bridgeRoot(await store.canonicalRoot())));
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
   const url = new URL(http.url!);
@@ -115,8 +117,9 @@ test("SDK stdio automatically falls back to headless, read-only by default", asy
 test("stdio discovers configured plugin port, uses plugin exclusions and respects plugin auth and writes", async t => {
   const data = await fixture();
   t.after(data.close);
-  const wiki = new CourseWiki(data.root, ["ignore-*"], undefined, "Plugin Vault Name");
-  const http = new HttpMcp(new Protocol(wiki, () => false), hash(await wiki.scanner.canonicalRoot()));
+  const store = new NodeVaultStore(data.root, "Plugin Vault Name");
+  const wiki = new CourseWiki(store, ["ignore-*"]);
+  const http = new HttpMcp(new Protocol(wiki, () => false), hash(bridgeRoot(await store.canonicalRoot())));
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
   await data.write(".obsidian/plugins/course-wiki/data.json", JSON.stringify({ port: Number(new URL(http.url!).port) }));

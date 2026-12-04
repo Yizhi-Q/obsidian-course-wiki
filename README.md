@@ -1,23 +1,30 @@
 # Course Wiki
 
-Course Wiki indexes course notes in Obsidian. Use the desktop sidebar to search lectures, labs, revision notes, and wiki pages, then jump to the matching lines in the original Markdown. The same local index is available to assistants through the Model Context Protocol (MCP). Clients can read source evidence with line numbers and retrieve complete Markdown tables.
+Course Wiki indexes course notes in Obsidian. Use the sidebar to search lectures, labs, revision notes, and wiki pages, then jump to the matching lines in the original Markdown. The same local index is available to assistants through the Model Context Protocol (MCP). Clients can read source evidence with line numbers and retrieve complete Markdown tables.
 
-Put each course's Markdown in its own top-level folder, such as `DEMO101/`. Each course can have a `Wiki/` subfolder for concept pages and coverage reports. The index uses paths, headings, and frontmatter to classify notes, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search, review course health, and copy MCP configuration.
+Put each course's Markdown in its own top-level folder, such as `DEMO101/`. Each course can have a `Wiki/` subfolder for concept pages and coverage reports. The index uses paths, headings, and frontmatter to classify notes, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, and review course health. On desktop, the sidebar also offers MCP configuration.
+
+## Platform support
+
+| Platform | Search, tables, source navigation and health checks | Optional BYOK compilation | Local MCP |
+| --- | --- | --- | --- |
+| macOS, Windows, Linux | Yes | Yes | Loopback HTTP and Node.js stdio |
+| iPadOS, iOS, Android | Yes | Yes | Desktop only |
 
 ## Privacy and network access
 
 - Course Wiki has zero telemetry and zero cloud sync. Indexing, search, evidence reads, and health checks run locally.
-- The built-in Streamable HTTP MCP server binds only to the loopback address `127.0.0.1`. It is enabled by default and can be disabled in Course Wiki settings. Configure a bearer token to restrict access by local clients. MCP access is read-only by default.
-- Bring-your-own-key (BYOK) compilation is disabled by default. Enter an OpenAI-compatible API base URL, API key, and model in Course Wiki settings, then explicitly run **Compile changes** or **Course Wiki: Compile wiki for current course**. Only this action sends the Markdown and vault-relative paths of the source notes being compiled, plus their note roles and the compilation prompt, to the provider you configured. The key is stored in the plugin's local settings.
+- The desktop Streamable HTTP MCP server binds only to the loopback address `127.0.0.1`. It is enabled by default and can be disabled in Course Wiki settings. Configure a bearer token to restrict access by local clients. MCP access is read-only by default.
+- Bring-your-own-key (BYOK) compilation is disabled by default. Enter an OpenAI-compatible API base URL, API key, and model in Course Wiki settings, then explicitly run **Compile changes** or **Course Wiki: Compile wiki for current course**. Only this action sends the Markdown and vault-relative paths of the source notes being compiled, plus their note roles and the compilation prompt, to the provider you configured. The key is stored in the plugin's local settings. The plugin uses [Obsidian's native `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) for these provider requests on every platform. It bypasses browser CORS restrictions. Use the final HTTPS API base URL because Obsidian handles redirects. HTTP is accepted for loopback providers only.
 - An MCP client can receive note content through the local connection. Its own model provider and privacy settings govern how it uses that content. If you enable **Allow MCP writes**, the write tool can update Markdown and dependency state within an indexed course's `Wiki/` folder.
 
 ## Install
 
-Requires Obsidian Desktop 1.8.0 or newer. The built-in HTTP server runs with the plugin.
+Requires Obsidian 1.8.0 or newer on a supported platform.
 
 ### BRAT
 
-Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.1.0`, and enable **Course Wiki**. Access to the repository is required while it is private.
+Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.2.0`, and enable **Course Wiki**.
 
 ### Manual installation
 
@@ -36,6 +43,8 @@ npm run deploy:vault -- --vault "/path/to/Vault"
 The build places all release files in `dist/`. The deployment script also accepts `OBSIDIAN_VAULT` and uses the default `.obsidian` configuration folder. For a custom configuration folder, copy the three plugin files there manually. Reload Obsidian after updating an existing installation.
 
 ## Connect an MCP client
+
+Run the MCP connection from a desktop machine.
 
 ### Streamable HTTP
 
@@ -67,6 +76,8 @@ For **T3 Code**, use the following `command` and `args` in the local environment
 }
 ```
 
+On Windows, set **Stdio entry** to a path such as `C:\Tools\course-wiki-mcp.mjs`. Use `node` if it is on the MCP client's `PATH`, or enter the full path to `node.exe` under **Node executable**. **Copy stdio** escapes Windows paths and passes paths with spaces as individual arguments.
+
 For **Claude Code** or **Codex**, choose the corresponding command:
 
 ```sh
@@ -81,11 +92,12 @@ The MCP server exposes eight tools for listing courses, searching, reading evide
 ```sh
 npm ci
 npm run typecheck
+npm run lint
 npm test
 npm run acceptance:vault -- --deployment-check
 ```
 
-Acceptance creates a temporary sample vault, exercises the bundled stdio server, verifies complete source-table retrieval, and checks for unintended file changes. To check indexing and MCP against your own vault in read-only mode, run `npm run acceptance:vault -- --vault "/path/to/Vault"` after building.
+CI runs on Ubuntu and Windows with Node.js 20 and 24. The tests exercise CRLF evidence, Windows path handling, and the built plugin in a simulated mobile environment without Node APIs. Acceptance creates a temporary sample vault, exercises the bundled stdio server, verifies complete source-table retrieval, and checks for unintended file changes. To check indexing and MCP against your own vault in read-only mode, run `npm run acceptance:vault -- --vault "/path/to/Vault"` after building.
 
 ## License and credits
 

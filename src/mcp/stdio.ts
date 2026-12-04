@@ -2,8 +2,9 @@ import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { parseArgs } from "node:util";
 import { CourseWiki } from "../core/course-wiki.ts";
-import { hash, VaultScanner } from "../core/vault-scanner.ts";
-import { defaultPort, pathHeader, validPort } from "./http.ts";
+import { decode, hash } from "../core/bytes.ts";
+import { bridgeRoot, NodeVaultStore } from "../node/vault-store.ts";
+import { defaultPort, pathHeader, validPort } from "./config.ts";
 import { errorMessage, Protocol, rpcError } from "./protocol.ts";
 
 interface LocalSettings {
@@ -50,17 +51,17 @@ async function run() {
     return;
   }
   if (!values.vault) throw new Error("--vault is required");
-  const scanner = new VaultScanner(values.vault);
-  const root = await scanner.canonicalRoot();
-  const settings: LocalSettings = await scanner.readFile(".obsidian/plugins/course-wiki/data.json").then(raw => {
+  const store = new NodeVaultStore(values.vault);
+  const root = await store.canonicalRoot();
+  const settings: LocalSettings = await store.readFile(".obsidian/plugins/course-wiki/data.json").then(raw => {
     if (!raw) return {};
-    try { return JSON.parse(raw.toString("utf8")) ?? {}; } catch { return {}; }
+    try { return JSON.parse(decode(raw)) ?? {}; } catch { return {}; }
   });
   const port = values.port === undefined ? settings.port ?? defaultPort : Number(values.port);
   if (!validPort(port)) throw new Error("Invalid --port");
-  const bridge = values.standalone ? null : await detectBridge(port, hash(root), process.env.COURSE_WIKI_TOKEN ?? "");
+  const bridge = values.standalone ? null : await detectBridge(port, hash(bridgeRoot(root)), process.env.COURSE_WIKI_TOKEN ?? "");
   const exclusions = values.exclude ?? (Array.isArray(settings.exclusions) ? settings.exclusions.filter(item => typeof item === "string") : []);
-  const protocol = bridge ? null : new Protocol(new CourseWiki(values.vault, exclusions), () => Boolean(values["allow-write"]));
+  const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions), () => Boolean(values["allow-write"]));
   const handle = bridge ?? ((message: unknown) => protocol!.handle(message));
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   for await (const line of input) {

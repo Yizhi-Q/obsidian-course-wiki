@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readdir, rename, unlink } from "node:fs/promises";
-import { basename, dirname, join, posix } from "node:path";
-import { normalize, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
-import { hash, indexTitle, isSource, missing, removedSourceMarker, safeParts, stalePages, stateName, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
+import { decode, encode, hash } from "./bytes.ts";
+import { normalize, normalizeWikiLinkPaths, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
+import { basename, relativeLink, relativePath, safeParts, vaultPath, windowsSegment } from "./vault-path.ts";
+import { indexTitle, isSource, removedSourceMarker, stalePages, stateName, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
+import type { StagedWrite } from "./vault-store.ts";
 
 export interface Citation {
   path: string;
@@ -27,92 +27,47 @@ export class WikiManager {
     this.scanner = scanner;
   }
 
-  private async directory(parts: string[], create = false) {
-    let path = await this.scanner.canonicalRoot();
-    for (const [i, part] of parts.entries()) {
-      const parent = path;
-      path = join(parent, part);
-      if (create && i > 0) {
-        await mkdir(path).catch(error => {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        });
-      }
-      const info = await lstat(path);
-      if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Unsafe Wiki directory");
-      // Case-insensitive filesystems can resolve "Wiki" to a differently named source directory.
-      if (!(await readdir(parent)).some(name => name.normalize("NFC") === part.normalize("NFC"))) {
-        throw new Error("Wiki directory name does not match the requested path");
-      }
-    }
-    return path;
-  }
-
-  private async stage(parts: string[], content: string | Buffer) {
-    const path = await this.directory(parts);
-    const temporary = join(path, `.course-wiki-${randomUUID()}.tmp`);
-    const file = await open(temporary, "wx", 0o600);
-    try {
-      await file.writeFile(content);
-      await file.sync();
-    } catch (error) {
-      await unlink(temporary).catch(() => {});
-      throw error;
-    } finally {
-      await file.close();
-    }
-    return temporary;
-  }
-
-  private async publish(temp: string, parts: string[], name: string) {
-    const parent = await this.directory(parts);
-    if (parent !== dirname(temp)) throw new Error("Wiki directory changed during write");
-    const existing = await this.scanner.checkedPath([...parts, name].join("/"), true);
-    if (existing && !(await readdir(parent)).some(entry => entry.normalize("NFC") === name.normalize("NFC"))) {
-      throw new Error("Wiki filename does not match the requested path");
-    }
-    await rename(temp, join(parent, name));
-  }
-
   async writeWikiPage(course: Course, relativePath: string, content: string, citedSources?: (string | Citation)[]) {
-    const parts = safeParts(relativePath);
-    if (parts.some(part => part.startsWith(".") || part !== part.trim()) || !/\.md$/i.test(parts.at(-1)!)) {
+    relativePath = safeParts(relativePath).join("/");
+    const parts = relativePath.split("/");
+    if (parts.some(part => part.startsWith(".") || part !== part.trim() || !windowsSegment(part)) || !/\.md$/i.test(relativePath)) {
       throw new Error("Wiki writes require a visible Markdown path relative to Wiki/");
     }
     if (safeParts(course.course).length !== 1) throw new Error("Invalid course");
-    if (typeof content !== "string" || Buffer.byteLength(content) > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
-    const base = [course.course, "Wiki"];
-    const pageDirectory = [...base, ...parts.slice(0, -1)];
-    const fileName = parts.at(-1)!;
-    const path = [...base, ...parts].join("/");
-    const wiki = await this.directory(base, true);
-    const lockPath = join(wiki, ".course-wiki.lock");
-    const lock = await open(lockPath, "wx", 0o600).catch(error => {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Course Wiki is busy or a previous write was interrupted");
-      throw error;
-    });
-    const staged: string[] = [];
+    if (typeof content !== "string" || content.length > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
+    const bytes = encode(normalizeWikiLinkPaths(content));
+    if (bytes.byteLength > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
+    const store = this.scanner.store;
+    const wiki = `${course.course}/Wiki`;
+    const path = `${wiki}/${relativePath}`;
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    const statePath = `${wiki}/${stateName}`;
+    await store.ensureDirectory(wiki);
+    const unlock = await store.lock(wiki);
+    const staged: StagedWrite[] = [];
     try {
-      await this.directory(pageDirectory, true);
+      if (parent !== wiki) await store.ensureDirectory(parent);
       const previous = await this.scanner.readFile(path);
       const state = await this.scanner.readState(course.course);
-      const stateBefore = JSON.stringify(state);
+      const previousState = await this.scanner.readFile(statePath);
       const sources = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
       const dependencies = new Map<string, string>(citedSources === undefined ? Object.entries(state.pages[path]?.sources ?? {}) : []);
       for (const citation of citedSources ?? []) {
         const source = typeof citation === "string" ? { path: citation } : citation;
-        if (!sources.has(source.path)) throw new Error(`Citation must be an indexed source in this course: ${source.path}`);
-        const buffer = await this.scanner.readFile(source.path);
-        if (!buffer) throw new Error(`Citation disappeared: ${source.path}`);
+        const path = safeParts(source.path).join("/");
+        if (!sources.has(path)) throw new Error(`Citation must be an indexed source in this course: ${path}`);
+        const buffer = await this.scanner.readFile(path);
+        if (!buffer) throw new Error(`Citation disappeared: ${path}`);
         const value = hash(buffer);
-        if (value !== (source.content_hash ?? sources.get(source.path)!.content_hash)) throw new Error(`Citation changed. Re-read source: ${source.path}`);
-        dependencies.set(source.path, value);
+        if (value !== (source.content_hash ?? sources.get(path)!.content_hash)) throw new Error(`Citation changed. Re-read source: ${path}`);
+        dependencies.set(path, value);
       }
       if (citedSources !== undefined) state.sources = { ...state.sources, ...Object.fromEntries(dependencies) };
-      const content_hash = hash(content);
+      const content_hash = hash(bytes);
       state.pages[path] = { hash: content_hash, sources: Object.fromEntries(dependencies) };
       if (relativePath === "Coverage.md") {
         for (const stored of Object.keys(state.pages)) {
-          if (stored !== path && stored.startsWith(course.course + "/Wiki/") && !(await this.scanner.checkedPath(stored, true))) delete state.pages[stored];
+          if (stored !== path && stored.startsWith(course.course + "/Wiki/") && !(await this.scanner.existingFile(stored))) delete state.pages[stored];
         }
         // Only a Coverage checkpoint retires deletions whose dependent pages have been repaired.
         for (const deleted of Object.keys(state.sources).filter(source => !sources.has(source))) {
@@ -120,32 +75,31 @@ export class WikiManager {
         }
       }
       const result = { path, content_hash, cited_sources: [...dependencies.keys()] };
-      if (previous && hash(previous) === content_hash && JSON.stringify(state) === stateBefore) return result;
-      const pageTemp = await this.stage(pageDirectory, content);
+      const serialized = JSON.stringify(state, null, 2) + "\n";
+      if (previous && hash(previous) === content_hash && previousState && decode(previousState) === serialized) return result;
+      const pageTemp = await store.stage(path, bytes);
       staged.push(pageTemp);
-      const stateTemp = await this.stage(base, JSON.stringify(state, null, 2) + "\n");
+      const stateTemp = await store.stage(statePath, encode(serialized));
       staged.push(stateTemp);
-      await this.publish(pageTemp, pageDirectory, fileName);
+      await pageTemp.publish();
       try {
-        await this.publish(stateTemp, base, stateName);
+        await stateTemp.publish();
       } catch (error) {
         if (previous) {
-          const restore = await this.stage(pageDirectory, previous);
+          const restore = await store.stage(path, previous);
           staged.push(restore);
-          await this.publish(restore, pageDirectory, fileName);
+          await restore.publish();
         } else {
-          const written = await this.scanner.checkedPath(path, true);
-          if (written) await unlink(written);
+          await store.removeFile(path);
         }
         throw error;
       }
       return result;
     } finally {
       try {
-        for (const temp of staged) await unlink(temp).catch(error => { if (!missing(error)) throw error; });
+        await Promise.all(staged.map(file => file.discard()));
       } finally {
-        await lock.close();
-        await unlink(lockPath);
+        await unlock();
       }
     }
   }
@@ -158,20 +112,19 @@ export class WikiManager {
     const target = `${course.course}/Wiki/${title}`;
     const buffer = await this.scanner.readFile(map.path);
     if (!buffer) throw new Error("Course Map disappeared");
-    const text = buffer.toString("utf8");
+    const text = decode(buffer);
     if (parseMarkdown(text).links.some(link => !link.embed && [title, `Wiki/${title}`, target].includes(link.target.replace(/\.md$/i, "")))) {
       return { path: map.path, changed: false };
     }
     const eol = text.includes("\r\n") ? "\r\n" : "\n";
     const content = `${text}${text.endsWith(eol) ? "" : eol}${eol}- [[${target}|Course Wiki]]${eol}`;
-    const parts = [course.course];
-    const temp = await this.stage(parts, content);
+    const temp = await this.scanner.store.stage(map.path, encode(content));
     try {
       const current = await this.scanner.readFile(map.path);
       if (!current || hash(current) !== hash(buffer)) throw new Error("Course Map changed. Retry explicitly.");
-      await this.publish(temp, parts, basename(map.path));
+      await temp.publish();
     } finally {
-      await unlink(temp).catch(error => { if (!missing(error)) throw error; });
+      await temp.discard();
     }
     return { path: map.path, changed: true };
   }
@@ -203,14 +156,15 @@ export class LinkIndex {
     const rawTarget = link.target;
     let target = rawTarget;
     try { target = decodeURIComponent(target); } catch { /* A literal percent is valid in a filename. */ }
+    target = vaultPath(target);
     const native = rawTarget && this.native?.destination(link, source.path);
     const withoutExt = target.replace(/\.md$/i, "");
     const suffix = /\.md$/i.test(target) ? target : target + ".md";
-    const relative = posix.normalize(posix.join(posix.dirname(source.path), suffix));
+    const relative = relativeLink(source.path, suffix);
     const direct = suffix.replace(/^\/+/, "");
     const candidates = this.names.get(normalize(withoutExt)) ?? [];
     let note = native ? this.paths.get(normalize(native)) : undefined;
-    let path: string | undefined = native || undefined;
+    let path: string | undefined = native ? relativePath(native) : undefined;
     if (!path) {
       note = !target ? source : this.paths.get(normalize(relative)) ?? this.paths.get(normalize(direct));
       if (!note && !withoutExt.includes("/")) {
@@ -222,10 +176,11 @@ export class LinkIndex {
       path = note?.path;
     }
     if (!path && target) {
-      const possible = new Set([posix.normalize(posix.join(posix.dirname(source.path), target)), target.replace(/^\/+/, ""), relative, direct]);
+      const possible = new Set([relativeLink(source.path, target), target.replace(/^\/+/, ""), relative, direct]);
       for (const candidate of possible) {
         try {
-          if (await this.scanner.checkedPath(candidate, true)) { path = candidate; break; }
+          path = (await this.scanner.existingFile(candidate)) ?? undefined;
+          if (path) break;
         } catch { /* A symlink or unsafe path is not a valid target. */ }
       }
     }
@@ -240,20 +195,20 @@ export class LinkIndex {
         }
         return byName;
       });
-      const matches = (await this.available).get(normalize(posix.basename(withoutExt))) ?? [];
+      const matches = (await this.available).get(normalize(basename(withoutExt))) ?? [];
       const filtered = target.includes("/") ? matches.filter(item => normalize(item.replace(/\.md$/i, "")).endsWith("/" + normalize(withoutExt))) : matches;
       path = filtered.find(item => item.startsWith(source.course + "/")) ?? filtered[0];
     }
     let parsed = note?.parsed;
     if (path && !parsed && (link.heading || link.block) && /\.md$/i.test(path)) {
       const raw = await this.scanner.readFile(path).catch(() => null);
-      if (raw) parsed = parseMarkdown(raw.toString("utf8"));
+      if (raw) parsed = parseMarkdown(decode(raw));
     }
     const broken = !path || Boolean(parsed && (
       (link.heading && !parsed.headings.some(heading => normalize(heading.title) === normalize(link.heading!))) ||
       (link.block && !parsed.blocks.has(link.block))
     ));
-    return { ...link, source: source.path, path: path ?? null, broken };
+    return { ...link, target: vaultPath(rawTarget), source: source.path, path: path ?? null, broken };
   }
 
   async initialize() {
@@ -274,6 +229,7 @@ export class LinkIndex {
   }
 
   related(path: string) {
+    path = relativePath(path);
     if (!this.linked.has(path)) throw new Error("Indexed note not found");
     const outgoing = this.linked.get(path)!;
     return {

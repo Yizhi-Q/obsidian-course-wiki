@@ -1,4 +1,6 @@
 import { ItemView, type WorkspaceLeaf } from "obsidian";
+import { mobileMcpNotice } from "./settings.ts";
+import { basename } from "../core/vault-path.ts";
 import type CourseWikiPlugin from "./main.ts";
 import { compilerReady } from "../core/llm-compiler.ts";
 import type { CourseWiki } from "../core/course-wiki.ts";
@@ -12,10 +14,11 @@ export class Sidebar extends ItemView {
   private courses!: HTMLElement;
   private report!: HTMLElement;
   private searchInput!: HTMLInputElement;
+  private searchScope!: HTMLSelectElement;
   private results!: HTMLElement;
-  private toggle!: HTMLButtonElement;
-  private restart!: HTMLButtonElement;
-  private format!: HTMLSelectElement;
+  private toggle?: HTMLButtonElement;
+  private restart?: HTMLButtonElement;
+  private format?: HTMLSelectElement;
   private healthGeneration = 0;
   private searchTimer?: number;
   private events?: AbortController;
@@ -32,17 +35,25 @@ export class Sidebar extends ItemView {
     root.addClass("course-wiki");
     const server = root.createDiv({ cls: "course-wiki-panel" });
     this.status = server.createDiv({ attr: { role: "status" } });
-    const actions = server.createDiv({ cls: "course-wiki-actions" });
-    this.toggle = this.button(actions, "Start MCP", () => this.owner.toggleServer());
-    this.restart = this.button(actions, "Restart", () => this.owner.restartServer());
-    const copy = server.createDiv({ cls: "course-wiki-actions" });
-    this.format = copy.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
-    this.format.createEl("option", { value: "json", text: "T3 / Claude JSON" });
-    this.format.createEl("option", { value: "codex", text: "Codex TOML" });
-    this.button(copy, "Copy stdio", () => this.owner.copyConfig("stdio", this.copyFormat()));
-    this.button(copy, "Copy HTTP", () => this.owner.copyConfig("http", this.copyFormat()));
+    if (this.owner.desktopMcp) {
+      const actions = server.createDiv({ cls: "course-wiki-actions" });
+      this.toggle = this.button(actions, "Start MCP", () => this.owner.toggleServer());
+      this.restart = this.button(actions, "Restart", () => this.owner.restartServer());
+      const copy = server.createDiv({ cls: "course-wiki-actions" });
+      this.format = copy.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
+      this.format.createEl("option", { value: "json", text: "T3 / Claude JSON" });
+      this.format.createEl("option", { value: "codex", text: "Codex TOML" });
+      this.button(copy, "Copy stdio", () => this.owner.copyConfig("stdio", this.copyFormat()));
+      this.button(copy, "Copy HTTP", () => this.owner.copyConfig("http", this.copyFormat()));
+    } else {
+      this.status.setText(mobileMcpNotice);
+    }
     const search = root.createDiv({ cls: "course-wiki-panel" });
     this.searchInput = search.createEl("input", { type: "search", placeholder: "Search course notes…", attr: { "aria-label": "Search course notes" } });
+    this.searchScope = search.createEl("select", { cls: "course-wiki-search-scope", attr: { "aria-label": "Search scope" } });
+    this.searchScope.createEl("option", { value: "all", text: "All notes" });
+    this.searchScope.createEl("option", { value: "table", text: "Tables" });
+    this.searchScope.addEventListener("change", () => this.search(), { signal: this.events.signal });
     this.results = search.createDiv({ cls: "course-wiki-results", attr: { "aria-live": "polite" } });
     this.searchInput.addEventListener("input", () => {
       this.results.empty();
@@ -68,17 +79,18 @@ export class Sidebar extends ItemView {
     return button;
   }
 
-  private copyFormat() { return this.format.value === "codex" ? "codex" : "json"; }
+  private copyFormat() { return this.format?.value === "codex" ? "codex" : "json"; }
 
   private search() {
     const query = this.searchInput.value.trim();
     this.results.empty();
     if (!query) return;
     try {
-      const hits = this.owner.wiki.search({ query, limit: 12 });
+      const role = this.searchScope.value === "table" ? "table" : undefined;
+      const hits = this.owner.wiki.search({ query, role, limit: 12 });
       if (!hits.length) this.results.createEl("p", { text: "No matches" });
       for (const hit of hits) {
-        const link = this.button(this.results, hit.path.split("/").at(-1)!, () => this.owner.jump(hit));
+        const link = this.button(this.results, basename(hit.path), () => this.owner.jump(hit));
         link.addClass("course-wiki-hit");
         link.createSpan({ text: `${hit.course} · ${hit.role} · line ${hit.line_start}${hit.freshness === "stale" ? " · stale" : ""}` });
         link.createSpan({ text: hit.excerpt.replace(/\s+/g, " ") });
@@ -90,9 +102,11 @@ export class Sidebar extends ItemView {
     if (!this.events || this.events.signal.aborted) return;
     const generation = ++this.healthGeneration;
     const url = this.owner.mcpUrl;
-    this.status.setText(this.owner.mcpError || url || "MCP stopped");
-    this.toggle.setText(url ? "Stop MCP" : "Start MCP");
-    this.restart.disabled = !url;
+    if (this.toggle && this.restart) {
+      this.status.setText(this.owner.mcpError || url || "MCP stopped");
+      this.toggle.setText(url ? "Stop MCP" : "Start MCP");
+      this.restart.disabled = !url;
+    }
     const wiki = this.owner.wiki;
     try {
       const health = await Promise.all(wiki.list().map(item => wiki.verify(item.course)));

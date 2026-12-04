@@ -1,5 +1,7 @@
 import { headingAt, normalize, parseMarkdown } from "./markdown-parser.ts";
-import { hash, safeParts, type Note, type VaultScanner } from "./vault-scanner.ts";
+import { base64url, decode, fromBase64url, hash } from "./bytes.ts";
+import { relativePath } from "./vault-path.ts";
+import type { Note, VaultScanner } from "./vault-scanner.ts";
 
 export interface EvidenceReference {
   path: string;
@@ -20,19 +22,18 @@ export interface EvidenceInput {
 
 export function evidenceId(reference: EvidenceReference) {
   const { path, content_hash, line_start, line_end, table_index } = reference;
-  return Buffer.from(JSON.stringify([path, content_hash, line_start, line_end, table_index ?? null])).toString("base64url");
+  return base64url(JSON.stringify([relativePath(path), content_hash, line_start, line_end, table_index ?? null]));
 }
 
 export function decodeEvidence(id: string): EvidenceReference {
   if (id.length > 8192 || !/^[\w-]+$/.test(id)) throw new Error("Invalid evidence_id");
   try {
-    const value: unknown = JSON.parse(Buffer.from(id, "base64url").toString("utf8"));
+    const value: unknown = JSON.parse(fromBase64url(id));
     if (!Array.isArray(value) || value.length !== 5) throw new Error();
     const [path, content_hash, line_start, line_end, table_index] = value;
     if (typeof path !== "string" || typeof content_hash !== "string" || !/^[a-f0-9]{64}$/.test(content_hash) ||
       !positive(line_start) || !positive(line_end) || line_end < line_start || (table_index !== null && !positive(table_index))) throw new Error();
-    safeParts(path);
-    return { path, content_hash, line_start, line_end, table_index: table_index ?? undefined };
+    return { path: relativePath(path), content_hash, line_start, line_end, table_index: table_index ?? undefined };
   } catch {
     throw new Error("Invalid evidence_id");
   }
@@ -55,18 +56,18 @@ export class EvidenceReader {
 
   private async load(input: EvidenceInput) {
     const reference = input.evidence_id ? decodeEvidence(input.evidence_id) : undefined;
-    const path = reference?.path ?? input.path;
+    const requested = input.path ? relativePath(input.path) : undefined;
+    const path = reference?.path ?? requested;
     if (!path) throw new Error("Provide evidence_id or path");
-    if (reference && input.path && input.path !== path) throw new Error("evidence_id and path disagree");
-    const parts = safeParts(path);
-    if (parts.length < 2 || !/\.md$/i.test(path)) throw new Error("Provide an indexed course Markdown path");
+    if (reference && requested && requested !== path) throw new Error("evidence_id and path disagree");
+    if (!path.includes("/") || !/\.md$/i.test(path)) throw new Error("Provide an indexed course Markdown path");
     const indexed = this.findNote(path);
     if (!indexed) return { freshness: "gone" as const, path };
     const file = await this.scanner.readFile(path);
     if (!file) return { freshness: "gone" as const, path };
     const content_hash = hash(file);
     const freshness = (reference?.content_hash ?? indexed.content_hash) !== content_hash || this.stale(path) ? "stale" as const : "current" as const;
-    return { freshness, path, reference, content_hash, parsed: indexed.content_hash === content_hash ? indexed.parsed : parseMarkdown(file.toString("utf8")) };
+    return { freshness, path, reference, content_hash, parsed: indexed.content_hash === content_hash ? indexed.parsed : parseMarkdown(decode(file)) };
   }
 
   async read(input: EvidenceInput) {

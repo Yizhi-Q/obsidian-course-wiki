@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { join, resolve, basename } from "node:path";
+import { decode, hash } from "./bytes.ts";
+import { basename, relativePath, safeParts } from "./vault-path.ts";
+import type { VaultStore } from "./vault-store.ts";
 import { normalize, parseMarkdown, type ParsedMarkdown } from "./markdown-parser.ts";
 
 export const defaultExclusions = [".obsidian", "*assets", "tmp", "output", "Unlinked attachments"];
@@ -9,9 +8,7 @@ export const stateName = ".wiki_state.json";
 export const removedSourceMarker = "<!-- course-wiki:source-removed -->";
 export const roles = ["wiki", "map", "lecture", "quiz", "lab", "revision", "cheatsheet", "other"] as const;
 export type Role = typeof roles[number];
-export const hash = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 export const indexTitle = (course: string) => `00 - ${course.match(/^[A-Z]+\d+\b/i)?.[0] ?? course} Wiki Index`;
-export const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 export const hasOwn = (object: object, key: string) => Object.hasOwn(object, key);
 
 export interface Note {
@@ -38,15 +35,8 @@ export interface Course {
   state_error?: string;
 }
 
-export function safeParts(path: string): string[] {
-  const parts = path.split("/");
-  if (/[\\:\x00-\x1f]/.test(path) || parts.some(part => !part || part === "." || part === "..")) {
-    throw new Error("Invalid vault-relative path");
-  }
-  return parts;
-}
-
 export function classify(path: string, type?: string): Role {
+  path = relativePath(path);
   const [, first] = path.split("/");
   const title = normalize(basename(path).replace(/\.md$/i, ""));
   const parent = normalize(path.split("/").slice(1, -1).join(" ")).replace(/[_-]+/g, " ");
@@ -64,13 +54,12 @@ export function classify(path: string, type?: string): Role {
 }
 
 export class VaultScanner {
-  readonly root: string;
+  readonly store: VaultStore;
   private readonly exclusions: RegExp[];
   private cache = new Map<string, Note>();
-  private canonical?: Promise<string>;
 
-  constructor(root: string, exclusions: string[] = []) {
-    this.root = resolve(root);
+  constructor(store: VaultStore, exclusions: string[] = []) {
+    this.store = store;
     this.exclusions = [...defaultExclusions, ...exclusions].map(pattern => {
       const escaped = pattern.trim().split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
       return new RegExp(`^${escaped}$`, "i");
@@ -81,96 +70,72 @@ export class VaultScanner {
     return name.startsWith(".") || this.exclusions.some(pattern => pattern.test(name));
   }
 
-  canonicalRoot() {
-    return this.canonical ??= realpath(this.root);
+  existingFile(path: string) {
+    return this.store.existingFile(relativePath(path));
   }
 
-  async checkedPath(path: string, optional = false) {
-    const parts = safeParts(path);
-    let current = await this.canonicalRoot();
-    for (const [index, part] of parts.entries()) {
-      current = join(current, part);
-      let info: Stats;
-      try {
-        info = await lstat(current);
-      } catch (error) {
-        if (optional && missing(error)) return null;
-        throw error;
-      }
-      if (info.isSymbolicLink() || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile())) {
-        throw new Error(`Unsafe vault file: ${path}`);
-      }
-    }
-    return current;
-  }
-
-  async readFile(path: string) {
-    const file = await this.checkedPath(path, true);
-    if (!file) return null;
-    try {
-      const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      try {
-        if (!(await handle.stat()).isFile()) throw new Error(`Unsafe vault file: ${path}`);
-        return await handle.readFile();
-      } finally {
-        await handle.close();
-      }
-    } catch (error) {
-      if (missing(error)) return null;
-      throw error;
-    }
+  readFile(path: string) {
+    return this.store.readFile(relativePath(path));
   }
 
   async readState(course: string): Promise<WikiState> {
     if (safeParts(course).length !== 1) throw new Error("Invalid course");
     const raw = await this.readFile(`${course}/Wiki/${stateName}`);
     if (!raw) return emptyState();
-    const data = JSON.parse(raw.toString("utf8")) as WikiState;
+    const data = JSON.parse(decode(raw)) as WikiState;
     const validHashes = (record: unknown) => record && typeof record === "object" && !Array.isArray(record) &&
       Object.values(record).every(value => typeof value === "string" && sha.test(value));
     if (data?.version !== 1 || !validHashes(data.sources) || !data.pages || typeof data.pages !== "object" ||
-      Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && sha.test(page.hash) && validHashes(page.sources))) {
+      Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && typeof page.hash === "string" && sha.test(page.hash) && validHashes(page.sources))) {
       throw new Error(`Invalid Wiki state: ${course}/Wiki/${stateName}`);
     }
-    return data;
+    const normalizeKeys = <T>(entries: Record<string, T>, prefix: string, value: (item: T) => T) => {
+      const normalized = new Map<string, T>();
+      for (const [key, item] of Object.entries(entries)) {
+        const path = relativePath(key);
+        if (!path.startsWith(prefix) || !/\.md$/i.test(path) || normalized.has(path)) {
+          throw new Error(`Invalid Wiki state path: ${path}`);
+        }
+        normalized.set(path, value(item));
+      }
+      return Object.fromEntries(normalized);
+    };
+    const sources = (entries: WikiState["sources"]) => normalizeKeys(entries, course + "/", value => value);
+    return {
+      version: 1,
+      sources: sources(data.sources),
+      pages: normalizeKeys(data.pages, course + "/Wiki/", page => ({ hash: page.hash, sources: sources(page.sources) })),
+    };
   }
 
   async linkablePaths() {
-    const walk = async (directory: string, parent: string): Promise<string[]> => {
-      const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
-        if (missing(error)) return [];
-        throw error;
-      });
+    const walk = async (parent: string): Promise<string[]> => {
+      const entries = await this.store.list(parent);
       const paths = await Promise.all(entries.filter(entry => !entry.name.startsWith(".")).map(entry => {
         const path = parent ? `${parent}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) return walk(join(directory, entry.name), path);
-        return entry.isFile() ? [path] : [];
+        return entry.kind === "directory" ? walk(path) : [path];
       }));
       return paths.flat();
     };
-    return walk(await this.canonicalRoot(), "");
+    return walk("");
   }
 
-  private async discover(relative: string, directory: string): Promise<string[]> {
-    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
-      if (missing(error)) return [];
-      throw error;
-    });
-    const paths = await Promise.all(entries.map(async entry => {
+  private async discover(relative: string): Promise<string[]> {
+    const entries = await this.store.list(relative);
+    const paths = await Promise.all(entries.map(entry => {
       if (this.excluded(entry.name)) return [];
       const path = `${relative}/${entry.name}`;
-      if (entry.isDirectory()) return this.discover(path, join(directory, entry.name));
-      return entry.isFile() && /\.md$/i.test(entry.name) ? [path] : [];
+      if (entry.kind === "directory") return this.discover(path);
+      return /\.md$/i.test(entry.name) ? [path] : [];
     }));
     return paths.flat();
   }
 
   async scan() {
-    const root = await this.canonicalRoot();
-    const entries = await readdir(root, { withFileTypes: true });
+    const entries = await this.store.list("");
     const next = new Map<string, Note>();
-    const groups = await Promise.all(entries.filter(entry => entry.isDirectory() && !this.excluded(entry.name)).map(async ({ name: course }) => {
-      const paths = await this.discover(course, join(root, course));
+    const groups = await Promise.all(entries.filter(entry => entry.kind === "directory" && !this.excluded(entry.name)).map(async ({ name: course }) => {
+      const paths = await this.discover(course);
       const notes: Note[] = [];
       // Limit concurrent opens for large courses.
       for (let offset = 0; offset < paths.length; offset += 32) {
@@ -180,7 +145,7 @@ export class VaultScanner {
           const content_hash = hash(buffer);
           const previous = this.cache.get(path);
           if (previous?.content_hash === content_hash) return previous;
-          const parsed = parseMarkdown(buffer.toString("utf8"));
+          const parsed = parseMarkdown(decode(buffer));
           return { path, course, role: classify(path, parsed.metadata.type), content_hash, bytes: buffer.length, parsed };
         }));
         for (const note of group) {

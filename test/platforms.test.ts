@@ -1,0 +1,354 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import { hash } from "../src/core/bytes.ts";
+import { CourseWiki } from "../src/core/course-wiki.ts";
+import { decodeEvidence } from "../src/core/evidence-reader.ts";
+import { defaultPort, mcpConfig } from "../src/mcp/config.ts";
+import { NodeVaultStore } from "../src/node/vault-store.ts";
+import type CourseWikiPlugin from "../src/obsidian/main.ts";
+import { fixture, lab, lecture, original } from "./fixture.ts";
+
+test("CRLF and Windows paths keep exact lines, table bytes, links and evidence consistent", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const crlf = original.replaceAll("\n", "\r\n");
+  await data.write(lecture, crlf);
+  const nodeHash = createHash("sha256").update(crlf).digest("hex");
+  assert.equal(hash(crlf), nodeHash);
+  assert.equal(hash(await readFile(join(data.root, lecture))), nodeHash);
+  assert.equal(hash(new Uint8Array([0, 255, 128, 192])), createHash("sha256").update(new Uint8Array([0, 255, 128, 192])).digest("hex"));
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const query = "# Vision\r\nCNN使用卷积";
+  const exact = wiki.search({ query, mode: "exact" })[0];
+  assert.equal(exact.content_hash, nodeHash);
+  assert.deepEqual([exact.line_start, exact.line_end, exact.excerpt], [7, 8, "# Vision\nCNN使用卷积"]);
+  assert.equal(exact.path, lecture);
+  assert.equal(new URL(exact.obsidian_uri).searchParams.get("file"), lecture);
+  assert.equal(decodeEvidence(exact.evidence_id).path, lecture);
+  const backslashes = lecture.replaceAll("/", "\\");
+  assert.equal(exact.evidence_id, Buffer.from(JSON.stringify([lecture, nodeHash, 7, 8, null])).toString("base64url"));
+  assert.equal(decodeEvidence(Buffer.from(JSON.stringify([backslashes, nodeHash, 7, 8, null])).toString("base64url")).path, lecture);
+  const evidence = await wiki.reader.read({ evidence_id: exact.evidence_id, path: backslashes });
+  assert.ok("text" in evidence && evidence.text === "# Vision\nCNN使用卷积，ViT uses attention.");
+  const row = wiki.search({ query: "| Swin | 98 | best |\r\n| CNN", role: "table", mode: "exact" })[0];
+  assert.deepEqual([row.line_start, row.line_end], [15, 16]);
+  const table = await wiki.reader.table({ evidence_id: row.evidence_id });
+  assert.ok("markdown" in table);
+  assert.equal(table.markdown, original.split("\n").slice(11, 16).join("\n"));
+  assert.deepEqual(table.rows[0], ["ViT", "96", "$a \\| b$"]);
+  const written = await wiki.writePage("DEMO101", "Nested\\Concept.md",
+    "# Concept\r\n[[DEMO101\\Lab 10#Experiments|lab]]\r\n", [backslashes]);
+  assert.equal(written.path, "DEMO101/Wiki/Nested/Concept.md");
+  assert.equal(await readFile(join(data.root, written.path), "utf8"), "# Concept\r\n[[DEMO101/Lab 10#Experiments|lab]]\r\n");
+  assert.equal((await wiki.related(written.path.replaceAll("/", "\\"))).outgoing[0].path, lab);
+  const statePath = join(data.root, "DEMO101/Wiki/.wiki_state.json");
+  const state = await readFile(statePath, "utf8");
+  assert.ok(!state.includes("\\"));
+  await data.write("DEMO101/Wiki/.wiki_state.json", state
+    .replaceAll(JSON.stringify(written.path), JSON.stringify(written.path.replaceAll("/", "\\")))
+    .replaceAll(JSON.stringify(lecture), JSON.stringify(backslashes)));
+  assert.deepEqual((await wiki.scanner.readState("DEMO101")).pages[written.path].sources, { [lecture]: nodeHash });
+  await wiki.writePage("DEMO101", "Nested/Concept.md", "# Updated", [backslashes]);
+  assert.ok(!(await readFile(statePath, "utf8")).includes("\\"));
+  for (const path of ["..\\Source.md", "Nested\\..\\..\\Source.md", "\\\\server\\share\\Source.md", "C:Source.md", "CON.md", "Wiki.\\Outside.md", "note.md:stream"]) {
+    await assert.rejects(wiki.writePage("DEMO101", path, "unsafe"), /Invalid|visible Markdown/, path);
+  }
+  if (process.platform === "win32") {
+    await assert.rejects(wiki.writePage("DEMO101", "nested/Concept.md", "unsafe"), /name does not match/);
+    await assert.rejects(wiki.writePage("DEMO101", "Nested/concept.md", "unsafe"), /name does not match/);
+    assert.equal(await new NodeVaultStore(data.root).existingFile(lecture.toLowerCase()), lecture);
+  }
+  assert.equal(await readFile(join(data.root, lecture), "utf8"), crlf);
+  assert.equal(await readFile(join(data.root, written.path), "utf8"), "# Updated");
+});
+
+test("Windows MCP configurations preserve executable and vault paths as individual arguments", () => {
+  const root = String.raw`C:\Course Notes\Vault`;
+  const nodeCommand = String.raw`C:\Program Files\nodejs\node.exe`;
+  const stdioEntry = String.raw`D:\Local Tools\course-wiki-mcp.mjs`;
+  const settings = { port: defaultPort, token: "", nodeCommand, stdioEntry };
+  const expected = [stdioEntry, "--vault", root, "--port", "37215"];
+  const stdio = JSON.parse(mcpConfig(settings, root, "stdio", "json")).mcpServers["course-wiki"];
+  assert.deepEqual(stdio, { type: "stdio", command: nodeCommand, args: expected });
+  assert.ok(mcpConfig(settings, root, "stdio", "codex").includes(`args = ${JSON.stringify(expected)}`));
+  assert.equal(JSON.parse(mcpConfig({ ...settings, nodeCommand: "" }, root, "stdio", "json")).mcpServers["course-wiki"].command, "node");
+  assert.equal(JSON.parse(mcpConfig(settings, root, "http", "json")).mcpServers["course-wiki"].url, "http://127.0.0.1:37215/mcp");
+});
+
+type ElementOptions = { text?: string };
+type Listener = () => void;
+
+class Element {
+  readonly children: Element[] = [];
+  value = "";
+  text: string;
+  private readonly events = new Map<string, Listener>();
+
+  constructor(readonly tag = "div", options: ElementOptions = {}) { this.text = options.text ?? ""; }
+  empty() { this.children.length = 0; }
+  addClass() {}
+  setText(text: string) { this.text = text; }
+  createEl(tag: string, options?: ElementOptions) {
+    const child = new Element(tag, options);
+    this.children.push(child);
+    return child;
+  }
+  createDiv(options?: ElementOptions) { return this.createEl("div", options); }
+  createSpan(options?: ElementOptions) { return this.createEl("span", options); }
+  addEventListener(event: string, handler: Listener) { this.events.set(event, handler); }
+  dispatch(event: string) { this.events.get(event)?.(); }
+  descendants(): Element[] { return this.children.flatMap(child => [child, ...child.descendants()]); }
+}
+
+class TFile {
+  constructor(readonly path: string) {}
+}
+
+class FileSystemAdapter {}
+
+class MarkdownView {
+  opened?: { file: TFile; options: unknown };
+  selection?: { from: { line: number }; to: { line: number } };
+  readonly editor = {
+    lastLine: () => 20,
+    getLine: (line: number) => original.split("\n")[line],
+    setSelection: (from: { line: number }, to: { line: number }) => { this.selection = { from, to }; },
+    scrollIntoView() {},
+  };
+}
+
+function mobileApp() {
+  const files = new Map<string, Uint8Array>();
+  const folders = new Set(["", "DEMO101"]);
+  const listeners = new Map<string, Listener>();
+  const notices: string[] = [];
+  const commands: string[] = [];
+  let stateRenameFails = false;
+  const timers = new Map<number, Listener>();
+  let timer = 0;
+  const setTimer = (callback: Listener) => { timers.set(++timer, callback); return timer; };
+  const clearTimer = (key: number) => { timers.delete(key); };
+  const flushTimers = () => {
+    for (const [key, callback] of timers) { timers.delete(key); callback(); }
+  };
+
+  class ItemView {
+    readonly contentEl = new Element();
+    async onOpen() {}
+  }
+  let viewFactory: () => ItemView;
+  const note = new MarkdownView();
+  const sidebar = {
+    view: undefined as ItemView | undefined,
+    setViewState: async () => {
+      sidebar.view = viewFactory();
+      await sidebar.view.onOpen();
+    },
+  };
+  const workspace = {
+    onLayoutReady: (callback: Listener) => callback(),
+    getLeavesOfType: () => sidebar.view ? [sidebar] : [],
+    getRightLeaf: () => sidebar,
+    revealLeaf: async () => {},
+    getActiveFile: () => new TFile(lecture),
+    getMostRecentLeaf: () => ({
+      view: note,
+      openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
+    }),
+  };
+  const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+  const write = (path: string, data: ArrayBuffer) => {
+    assert.ok(folders.has(parent(path)), `Missing parent for ${path}`);
+    files.set(path, new Uint8Array(data));
+  };
+  const vault = {
+    adapter: {
+      list: async (path: string) => ({
+        files: [...files.keys()].filter(child => parent(child) === path),
+        folders: [...folders].filter(child => child && parent(child) === path),
+      }),
+      stat: async (path: string) => files.has(path) ? { type: "file" } : folders.has(path) ? { type: "folder" } : null,
+      exists: async (path: string) => files.has(path) || folders.has(path),
+      readBinary: async (path: string) => files.get(path)!.slice().buffer,
+      writeBinary: async (path: string, data: ArrayBuffer) => write(path, data),
+      rename: async (path: string, target: string) => {
+        assert.ok(!files.has(target), "Mobile adapter fixture refuses rename-over-existing");
+        if (stateRenameFails && target.endsWith("/.wiki_state.json")) {
+          stateRenameFails = false;
+          throw new Error("Simulated state write failure");
+        }
+        write(target, files.get(path)!.buffer as ArrayBuffer);
+        files.delete(path);
+      },
+      remove: async (path: string) => { files.delete(path); },
+    },
+    getName: () => "Mobile Fixture",
+    getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
+    on: (event: string, handler: Listener) => listeners.set(event, handler),
+    createFolder: async (path: string) => {
+      assert.ok(folders.has(parent(path)) && !folders.has(path));
+      folders.add(path);
+      listeners.get("create")?.();
+    },
+    createBinary: async (path: string, data: ArrayBuffer) => {
+      assert.ok(!files.has(path));
+      write(path, data);
+      listeners.get("create")?.();
+      return new TFile(path);
+    },
+    modifyBinary: async (file: TFile, data: ArrayBuffer) => {
+      write(file.path, data);
+      listeners.get("modify")?.();
+    },
+    delete: async (file: TFile) => { files.delete(file.path); },
+  };
+  write(lecture, new TextEncoder().encode(original.replaceAll("\n", "\r\n")).buffer);
+  write(lab, new TextEncoder().encode("# Experiments\nCompare 卷积 and 过拟合.\n").buffer);
+  let settingsTab: { display(): void; containerEl: Element };
+  class Plugin {
+    readonly app = {
+      vault, workspace,
+      metadataCache: { on() {}, getFileCache: () => null, getFirstLinkpathDest: () => null },
+    };
+    async loadData() {
+      return {
+        mcpEnabled: true,
+        llm: { baseUrl: "https://example.invalid/v1", model: "fixture", apiKey: "demo-key" },
+      };
+    }
+    registerView(_type: string, callback: () => ItemView) { viewFactory = callback; }
+    addStatusBarItem() { throw new Error("Desktop status bar on mobile"); }
+    registerEvent() {}
+    addSettingTab(tab: typeof settingsTab) { settingsTab = tab; }
+    addCommand(command: { id: string }) { commands.push(command.id); }
+  }
+  class PluginSettingTab {
+    readonly containerEl = new Element();
+  }
+  class Setting {
+    constructor(private readonly el: Element) {}
+    setName(text: string) { this.el.createEl("label", { text }); return this; }
+    setHeading() { return this; }
+    setDesc() { return this; }
+    addText() { return this; }
+    addTextArea() { return this; }
+  }
+  class Notice {
+    constructor(text: string) { notices.push(text); }
+    setMessage() {}
+    hide() {}
+  }
+  const requests: string[] = [];
+  const obsidian = {
+    ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile,
+    Platform: { isDesktopApp: false },
+    requestUrl: async ({ url, method, body, headers }: { url: string; method: string; body: string; headers: Record<string, string> }) => {
+      assert.equal(url, "https://example.invalid/v1/chat/completions");
+      assert.equal(method, "POST");
+      assert.equal(headers.Authorization, "Bearer demo-key");
+      const source = JSON.parse(JSON.parse(body).messages[1].content);
+      assert.ok(source.text.includes("1: "));
+      assert.ok(!source.source.includes("\\"));
+      requests.push(source.source);
+      return {
+        status: 200,
+        text: JSON.stringify({ choices: [{ message: { content: "Compiled evidence from this source." }, finish_reason: "stop" }] }),
+      };
+    },
+  };
+  const imports: string[] = [];
+  const module = { exports: {} as { default: new () => CourseWikiPlugin } };
+  const context = {
+    module, exports: module.exports, console,
+    require: (id: string) => {
+      imports.push(id);
+      assert.equal(id, "obsidian", `Mobile bundle attempted to load ${id}`);
+      return obsidian;
+    },
+    window: { setTimeout: setTimer, clearTimeout: clearTimer, crypto: {} },
+    AbortController, AbortSignal, TextEncoder, TextDecoder, URL, Headers, atob, btoa, setTimeout, clearTimeout,
+  };
+  return {
+    context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers,
+    settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
+  };
+}
+
+test("bundled plugin loads and runs the mobile workflow without Node modules or globals", async () => {
+  const app = mobileApp();
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  runInNewContext(bundle, app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    assert.ok(app.commands.includes("open-sidebar") && app.commands.includes("compile-current-course"));
+    assert.ok(!app.commands.some(command => /mcp|copy-/.test(command)));
+    await plugin.restartServer();
+    assert.equal(plugin.mcpUrl, undefined);
+    assert.equal(plugin.wiki.list()[0].notes, 2);
+    await plugin.openSidebar();
+    app.settings().display();
+    const sidebar = app.sidebar.view!.contentEl;
+    for (const element of [sidebar, app.settings().containerEl]) {
+      assert.ok(element.descendants().some(item => item.text.includes("Local MCP server runs on desktop")));
+      assert.ok(!element.descendants().some(item => /Loopback port|Stdio entry|Start MCP/.test(item.text)));
+    }
+
+    const english = plugin.wiki.search({ query: "Vision Transformer", mode: "exact" })[0];
+    const chinese = plugin.wiki.search({ query: "CNN使用卷积", mode: "exact" })[0];
+    assert.equal(english.path, lecture);
+    assert.equal(chinese.line_start, 8);
+    const search = sidebar.descendants().find(item => item.tag === "input")!;
+    search.value = "CNN使用卷积";
+    search.dispatch("input");
+    app.flushTimers();
+    const hit = sidebar.descendants().find(item => item.tag === "button" && item.text === "Week 10 - Vision.md")!;
+    hit.dispatch("click");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.note.opened?.file.path, lecture);
+    assert.equal(app.note.selection?.from.line, 7);
+    const scope = sidebar.descendants().find(item => item.tag === "select")!;
+    scope.value = "table";
+    search.value = "Swin";
+    scope.dispatch("change");
+    assert.ok(sidebar.descendants().some(item => item.text.includes("· table · line 12")));
+    const proof = await plugin.wiki.reader.read({ evidence_id: chinese.evidence_id });
+    assert.ok("text" in proof && proof.text.includes("卷积"));
+    const match = plugin.wiki.search({ query: "Swin", mode: "exact", role: "table" })[0];
+    const table = await plugin.wiki.reader.table({ evidence_id: match.evidence_id });
+    assert.ok("rows" in table && table.rows.length === 3);
+    assert.deepEqual([table.line_start, table.line_end], [12, 16]);
+
+    await assert.rejects(plugin.wiki.writePage("DEMO101", "..\\Outside.md", "unsafe"), /Invalid/);
+    const page = await plugin.wiki.writePage("DEMO101", "Concepts\\Vision.md", "# Vision\n[[Missing note]]", [lecture]);
+    assert.ok(app.files.has(page.path));
+    app.failNextStateWrite();
+    await assert.rejects(plugin.wiki.writePage("DEMO101", "Concepts/Vision.md", "# Failed edit"), /Simulated state write failure/);
+    assert.equal(new TextDecoder().decode(app.files.get(page.path)), "# Vision\n[[Missing note]]");
+    assert.equal((await plugin.wiki.verify("DEMO101")).broken_links[0].target, "Missing note");
+
+    await app.vault.modifyBinary(new TFile(lecture), new TextEncoder().encode(original + "\nNew bilingual evidence 更新").buffer);
+    app.flushTimers();
+    await plugin.wiki.refresh(false);
+    assert.equal(plugin.wiki.search({ query: "更新", mode: "exact" })[0].path, lecture);
+    assert.equal((await plugin.wiki.verify("DEMO101")).stale_pages[0], page.path);
+    await plugin.compile("DEMO101");
+    assert.deepEqual(app.requests, [lecture, lab]);
+    assert.ok(app.files.has("DEMO101/Wiki/Compiled/Week 10 - Vision.md"));
+    assert.ok(app.files.has("DEMO101/Wiki/00 - DEMO101 Wiki Index.md"));
+    const state = new TextDecoder().decode(app.files.get("DEMO101/Wiki/.wiki_state.json"));
+    assert.ok(Object.keys(JSON.parse(state).pages).every(path => path.startsWith("DEMO101/Wiki/")));
+    assert.ok(![...app.files.keys()].some(path => path.includes(".tmp") || path.includes("\\")));
+    await plugin.compile("DEMO101");
+    assert.deepEqual(app.requests, [lecture, lab]);
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
+    assert.ok(!app.notices.some(notice => /failed|error/i.test(notice) && !notice.includes("0 failed")));
+  } finally {
+    plugin.onunload();
+  }
+});

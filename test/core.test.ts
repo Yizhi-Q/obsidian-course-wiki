@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { link, lstat, mkdir, readFile, symlink, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, readFile, rm, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { NodeVaultStore } from "../src/node/vault-store.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { LlmCompiler } from "../src/core/llm-compiler.ts";
 import { parseMarkdown } from "../src/core/markdown-parser.ts";
-import { classify, hash } from "../src/core/vault-scanner.ts";
-import { nodeFetch } from "../src/obsidian/node-fetch.ts";
+import { hash } from "../src/core/bytes.ts";
+import { classify } from "../src/core/vault-scanner.ts";
 import { fixture, lab, lecture, map, original, revision } from "./fixture.ts";
 
 test("Markdown parser retains heading ranges, aliases, anchors, escaped cells and complete quoted tables", () => {
@@ -40,7 +41,7 @@ test("Markdown parser retains heading ranges, aliases, anchors, escaped cells an
 test("classification, bilingual search, exact text offsets, and versioned evidence", async t => {
   const data = await fixture();
   t.after(data.close);
-  const wiki = new CourseWiki(data.root, ["ignore-*"]);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root), ["ignore-*"]);
   await wiki.refresh();
   assert.deepEqual(wiki.list().map(item => [item.course, item.notes]), [["DEMO101", 7], ["DEMO202", 1]]);
   assert.deepEqual(wiki.findCourse("DEMO101").notes.map(note => note.role).sort(), ["cheatsheet", "lab", "lecture", "map", "quiz", "revision", "revision"]);
@@ -88,7 +89,7 @@ test("classification, bilingual search, exact text offsets, and versioned eviden
 test("only reviewed sources advance state; edits, deletions, link health and explicit map linking", async t => {
   const data = await fixture();
   t.after(data.close);
-  const wiki = new CourseWiki(data.root);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
   await wiki.refresh();
   const originalMap = await readFile(join(data.root, map), "utf8");
   assert.ok(wiki.changes("DEMO101").added.includes(lecture));
@@ -133,7 +134,7 @@ test("only reviewed sources advance state; edits, deletions, link health and exp
 test("Wiki writes reject traversal and symlinks; hardlinks and concurrent writes preserve source and state", async t => {
   const data = await fixture();
   t.after(data.close);
-  const wiki = new CourseWiki(data.root);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
   await wiki.refresh();
   const root = join(data.root, "DEMO101");
   const destination = join(root, "Wiki");
@@ -141,18 +142,18 @@ test("Wiki writes reject traversal and symlinks; hardlinks and concurrent writes
     await assert.rejects(wiki.writePage("DEMO101", path, "# Nope"), /Invalid|visible Markdown/, path);
   }
   await assert.rejects(wiki.writePage("../DEMO101", "No.md", "# Nope"), /Unknown course/);
-  await symlink(root, destination);
+  await symlink(root, destination, "junction");
   await assert.rejects(wiki.writePage("DEMO101", "Week 10 - Vision.md", "# Nope"), /Unsafe/);
-  await unlink(destination);
+  await rm(destination, { force: true, recursive: true });
   await mkdir(destination);
-  await symlink(root, join(destination, "Escape"));
-  await symlink(join(data.root, lecture), join(destination, "Symlink.md"));
-  await symlink(join(data.root, lecture), join(destination, ".wiki_state.json"));
+  await symlink(root, join(destination, "Escape"), "junction");
+  if (process.platform !== "win32") await symlink(join(data.root, lecture), join(destination, "Symlink.md"));
+  await symlink(root, join(destination, ".wiki_state.json"), "junction");
   await assert.rejects(wiki.writePage("DEMO101", "Blocked.md", "# Nope"), /Unsafe/);
   await assert.rejects(lstat(join(destination, "Blocked.md")), { code: "ENOENT" });
-  await unlink(join(destination, ".wiki_state.json"));
+  await rm(join(destination, ".wiki_state.json"), { force: true, recursive: true });
   await assert.rejects(wiki.writePage("DEMO101", "Escape/Week 10 - Vision.md", "# Nope"), /Unsafe/);
-  await assert.rejects(wiki.writePage("DEMO101", "Symlink.md", "# Nope"), /Unsafe/);
+  if (process.platform !== "win32") await assert.rejects(wiki.writePage("DEMO101", "Symlink.md", "# Nope"), /Unsafe/);
   await link(join(data.root, lecture), join(destination, "Hardlink.md"));
   await Promise.all([
     wiki.writePage("DEMO101", "Hardlink.md", "# New page", [lecture]),
@@ -165,7 +166,7 @@ test("Wiki writes reject traversal and symlinks; hardlinks and concurrent writes
   assert.equal(Object.keys(state.pages).length, 2);
 });
 
-test("native-fetch compiler records complete source tables, handles retries and compiles only changes", async t => {
+test("fetch-injected compiler records complete source tables, handles retries and compiles only changes", async t => {
   const data = await fixture();
   t.after(data.close);
   let calls = 0;
@@ -187,7 +188,7 @@ test("native-fetch compiler records complete source tables, handles retries and 
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const wiki = new CourseWiki(data.root, ["ignore-*"]);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root), ["ignore-*"]);
   const compiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "test-key", model: "fixture" });
   const first = await compiler.compile("DEMO101");
   assert.equal(first.failed.length, 1);
@@ -204,7 +205,7 @@ test("native-fetch compiler records complete source tables, handles retries and 
   assert.equal((await compiler.compile("DEMO101")).compiled.length, 0);
   assert.equal(calls, callsAfter);
   await data.write(lecture, original + "New content.");
-  const desktopCompiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", model: "fixture" }, nodeFetch);
+  const desktopCompiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", model: "fixture" }, fetch);
   assert.deepEqual((await desktopCompiler.compile("DEMO101")).compiled, [lecture]);
   await unlink(join(data.root, lecture));
   const deleted = await desktopCompiler.compile("DEMO101");

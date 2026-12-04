@@ -2,12 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Protocol, errorMessage, protocolVersions, rpcError } from "./protocol.ts";
 
-export const defaultPort = 37215;
-export const pathHeader = "x-course-wiki-vault";
-
-export function validPort(port: number) {
-  return Number.isInteger(port) && port >= 1 && port <= 65535;
-}
+import { pathHeader, validPort } from "./config.ts";
 
 export class HttpMcp {
   private server?: ReturnType<typeof createServer>;
