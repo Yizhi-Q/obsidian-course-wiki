@@ -4,6 +4,7 @@ import { normalizeWikiLinkPaths } from "./markdown-parser.ts";
 import { assertPageVersion, pageVersion } from "./page-version.ts";
 import { basename, relativePath } from "./vault-path.ts";
 import type { CourseWiki } from "./course-wiki.ts";
+import type { WriteOptions } from "./wiki-manager.ts";
 import { indexTitle, isSource, removedSourceMarker, type Note, type WikiState } from "./vault-scanner.ts";
 
 export interface LlmSettings {
@@ -90,11 +91,7 @@ function generatedBase(text: string | null, path: string, title: string, stored?
   if (text === null) return `# ${title}\n${automaticMarker}\n`;
   const range = markerRange(text);
   if (stored?.managed_hash && range && hash(text.slice(range.start, range.end)) === stored.managed_hash) return text;
-  const generatedPage = text.split(/\r?\n/).includes(automaticMarker);
-  if (!stored?.managed_hash && generatedPage && stored?.hash === hash(text)) {
-    return `# ${title}\n${automaticMarker}\n`;
-  }
-  throw new Error(`Manual review required for ${path}. The generated page has untracked edits or altered managed content.`);
+  throw new Error(`Manual review required for ${path}. The generated page lacks a verified managed block or has altered managed content.`);
 }
 
 export class LlmCompiler {
@@ -133,9 +130,19 @@ export class LlmCompiler {
       assertPageVersion(path, pageVersion(buffer), expected);
       return { text: buffer ? decode(buffer) : "", expected };
     };
-    const save = async (name: string, next: ReturnType<typeof section>, expected: string | null, citations?: { path: string; content_hash: string }[], compiledSource?: string) => {
+    const save = async (
+      name: string,
+      next: ReturnType<typeof section>,
+      expected: string | null,
+      citations?: { path: string; content_hash: string }[],
+      options?: Pick<WriteOptions, "compiledSource" | "compiledSourceHash" | "mergeCitations" | "dropCitations">,
+    ) => {
       checkAbort(signal);
-      await this.wiki.writePage(courseName, name, next.content, citations, expected, { preserveContent: true, managedHash: next.managedHash, compiledSource });
+      await this.wiki.writePage(courseName, name, next.content, citations, expected, {
+        preserveContent: true,
+        managedHash: next.managedHash,
+        ...options,
+      });
     };
     const targets = new Map<string, Note[]>();
     for (const note of course.notes) {
@@ -159,9 +166,8 @@ export class LlmCompiler {
       const path = relative + name;
       const existing = byPath.get(path);
       const stored = course.state.pages[path];
-      const owned = stored?.compiled_source === note.path || (!stored?.compiled_source && existing?.parsed.lines.includes(automaticMarker));
-      const legacySources = stored?.base_sources ?? stored?.sources;
-      const rebuild = !existing || !owned || legacySources?.[note.path] !== note.content_hash;
+      const trustedCompiled = Boolean(stored?.managed_hash && stored.compiled_source === note.path && stored.compiled_source_hash);
+      const rebuild = !existing || !trustedCompiled || stored?.compiled_source_hash !== note.content_hash;
       const section_id = `source-${hash(note.path)}`;
       const pendingTargets = (targets.get(note.path) ?? []).filter(target =>
         course.state.pages[target.path]?.sections?.[section_id]?.sources[note.path] !== note.content_hash);
@@ -190,7 +196,11 @@ export class LlmCompiler {
         ].join("\n\n");
         const citations = [{ path: note.path, content_hash: note.content_hash }];
         if (rebuild) {
-          await save(name, section(base, title, content), expected, citations, note.path);
+          await save(name, section(base, title, content), expected, citations, {
+            compiledSource: note.path,
+            compiledSourceHash: note.content_hash,
+            mergeCitations: true,
+          });
           compiled.push(note.path);
         }
         for (const target of pendingTargets) {
@@ -215,12 +225,24 @@ export class LlmCompiler {
       checkAbort(signal);
       const page = byPath.get(path);
       const stored = course.state.pages[path];
-      const ownSources = stored.base_sources ?? stored.sources;
-      if (!page || !path.startsWith(relative + generated) || !Object.keys(ownSources).some(source => deleted.has(source))) continue;
+      if (!page || !path.startsWith(relative + generated)) continue;
+      if (stored.compiled_source) {
+        if (!deleted.has(stored.compiled_source) || byPath.has(stored.compiled_source)) continue;
+      } else {
+        const ownSources = stored.base_sources ?? stored.sources;
+        if (!Object.keys(ownSources).some(source => deleted.has(source))) continue;
+      }
       try {
         const { text, expected } = await snapshot(path, page);
+        if (!stored.compiled_source) {
+          throw new Error(`Manual review required for ${path}. Cannot confirm which source owns this legacy generated page.`);
+        }
         const base = generatedBase(text, path, "Source removed", stored);
-        await save(path.slice(relative.length), section(base, "Source removed", `${removedSourceMarker}\n\nThe original source is no longer in this course.`), expected, []);
+        await save(path.slice(relative.length), section(base, "Source removed", `${removedSourceMarker}\n\nThe original source is no longer in this course.`), expected, undefined, {
+          compiledSource: null,
+          compiledSourceHash: null,
+          dropCitations: [stored.compiled_source],
+        });
         removed.push(path);
       } catch (error) {
         checkAbort(signal);

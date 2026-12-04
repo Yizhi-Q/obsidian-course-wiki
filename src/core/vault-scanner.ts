@@ -51,6 +51,7 @@ export interface StoredPage {
   sources: Record<string, string>;
   managed_hash?: string;
   compiled_source?: string;
+  compiled_source_hash?: string;
   base_sources?: Record<string, string>;
   sections?: Record<string, { hash: string; sources: Record<string, string> }>;
 }
@@ -145,6 +146,7 @@ export class VaultScanner {
       Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && typeof page.hash === "string" && sha.test(page.hash) && validHashes(page.sources) &&
         (page.managed_hash === undefined || (typeof page.managed_hash === "string" && sha.test(page.managed_hash))) &&
         (page.compiled_source === undefined || (typeof page.compiled_source === "string" && Boolean(page.compiled_source))) &&
+        (page.compiled_source_hash === undefined || (typeof page.compiled_source_hash === "string" && sha.test(page.compiled_source_hash) && page.compiled_source !== undefined)) &&
         (page.sections === undefined ? page.base_sources === undefined : validSections(page.sections) && validHashes(page.base_sources)))) {
       throw new Error(`Invalid Wiki state: ${course}/Wiki/${stateName}`);
     }
@@ -338,7 +340,10 @@ export function pageChanges(course: Course) {
     const current = hashes.get(path);
     if (!current) continue;
     if (current !== page.hash) page_edited.push(path);
-    if (pageDependencies(page).some(([source, value]) => hashes.get(source) !== value)) source_changed.push(path);
+    if (pageDependencies(page).some(([source, value]) => hashes.get(source) !== value) ||
+      Boolean(page.compiled_source && page.compiled_source_hash && hashes.get(page.compiled_source) !== page.compiled_source_hash)) {
+      source_changed.push(path);
+    }
   }
   return { source_changed: source_changed.sort(), page_edited: page_edited.sort() };
 }

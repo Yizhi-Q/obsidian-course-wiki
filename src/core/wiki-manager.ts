@@ -8,7 +8,10 @@ import type { StagedWrite } from "./vault-store.ts";
 export interface WriteOptions {
   preserveContent?: boolean;
   managedHash?: string;
-  compiledSource?: string;
+  compiledSource?: string | null;
+  compiledSourceHash?: string | null;
+  mergeCitations?: boolean;
+  dropCitations?: string[];
   section_id?: string;
   section_title?: string;
 }
@@ -118,7 +121,10 @@ export class WikiManager {
       if (bytes.byteLength > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
       const sources = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
       const existingDependencies = id === undefined ? base : sections.get(id)?.sources ?? {};
-      const dependencies = new Map<string, string>(citedSources === undefined ? Object.entries(existingDependencies) : []);
+      const keepExisting = citedSources === undefined || Boolean(options?.mergeCitations);
+      const dependencies = new Map<string, string>(keepExisting ? Object.entries(existingDependencies) : []);
+      for (const dropped of options?.dropCitations ?? []) dependencies.delete(dropped);
+      const verifiedCitations = new Map<string, string>();
       for (const citation of citedSources ?? []) {
         const source = typeof citation === "string" ? { path: citation } : citation;
         const path = safeParts(source.path).join("/");
@@ -128,16 +134,20 @@ export class WikiManager {
         const value = hash(buffer);
         if (value !== (source.content_hash ?? sources.get(path)!.content_hash)) throw new Error(`Citation changed. Re-read source: ${path}`);
         dependencies.set(path, value);
+        verifiedCitations.set(path, value);
       }
-      if (citedSources !== undefined) state.sources = { ...state.sources, ...Object.fromEntries(dependencies) };
+      if (citedSources !== undefined) state.sources = { ...state.sources, ...Object.fromEntries(verifiedCitations) };
       const content_hash = hash(bytes);
       const managed_hash = options?.managedHash ?? stored?.managed_hash;
-      const compiled_source = options?.compiledSource ?? stored?.compiled_source;
+      const compiled_source = options?.compiledSource === null ? undefined : (options?.compiledSource ?? stored?.compiled_source);
+      const compiled_source_hash = options?.compiledSourceHash === null ? undefined : (options?.compiledSourceHash ?? stored?.compiled_source_hash);
       const nextBase = id === undefined ? Object.fromEntries(dependencies) : base;
       if (id !== undefined) sections.set(id, { hash: blockHash!, sources: Object.fromEntries(dependencies) });
       state.pages[path] = {
         hash: content_hash, sources: Object.fromEntries([...Object.entries(nextBase), ...[...sections.values()].flatMap(section => Object.entries(section.sources))]),
-        ...(managed_hash ? { managed_hash } : {}), ...(compiled_source ? { compiled_source } : {}),
+        ...(managed_hash ? { managed_hash } : {}),
+        ...(compiled_source ? { compiled_source } : {}),
+        ...(compiled_source && compiled_source_hash ? { compiled_source_hash } : {}),
         ...(sections.size ? { base_sources: nextBase, sections: Object.fromEntries(sections) } : {}),
       };
       if (relativePath === "Coverage.md") {
@@ -159,7 +169,7 @@ export class WikiManager {
       staged.push(pageTemp);
       const stateTemp = await store.stage(statePath, encode(serialized));
       staged.push(stateTemp);
-      for (const [source, expected] of citedSources === undefined ? [] : dependencies) {
+      for (const [source, expected] of verifiedCitations) {
         if (pageVersion(await this.scanner.readFile(source)) !== expected) throw new Error(`Citation changed. Re-read source: ${source}`);
       }
       assertPageVersion(path, pageVersion(await this.scanner.readFile(path)), previousHash);

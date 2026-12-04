@@ -661,3 +661,90 @@ void test("managed section updates preserve surrounding CRLF and other citations
   assert.deepEqual(hit.cited_sources?.filter(source => source.path === sourceB).map(source => source.status).sort(), ["current", "stale"]);
   assert.equal((await wiki.verify(course)).source_changed.includes(path), true);
 });
+
+void test("BYOK protects legacy MCP-edited pages, tracks compiled_source_hash independently, and ignores secondary citation deletions", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "Courses/CS101";
+  const legacySource = course + "/Legacy Lecture.md";
+  const legacyPagePath = course + "/Wiki/Compiled/Legacy Lecture.md";
+  const lectureA = course + "/Lecture A.md";
+  const quizB = course + "/Week 1 Quiz.md";
+  const pageA = course + "/Wiki/Compiled/Lecture A.md";
+  const wiki = new CourseWiki(new NodeVaultStore(data.root), [], undefined, undefined, [course]);
+
+  // 1. Legacy generated page (no managed_hash) updated via MCP with handwritten notes must never be wiped.
+  await data.write(legacySource, "# Legacy v1");
+  await wiki.refresh();
+  const legacyBase = "# Legacy Lecture\n<!-- course-wiki:generated -->\nOld v1 synthesis.\n";
+  const firstLegacy = await wiki.writePage(course, "Compiled/Legacy Lecture.md", legacyBase, [legacySource], null);
+  const mcpLegacy = legacyBase + "\nMy handwritten notes added through MCP.\n";
+  await wiki.writePage(course, "Compiled/Legacy Lecture.md", mcpLegacy, [legacySource], firstLegacy.content_hash);
+  await data.write(legacySource, "# Legacy v2");
+
+  // 2. Active lecture compiled by BYOK + secondary Quiz B.
+  await data.write(lectureA, "# Lecture A v1");
+  await data.write(quizB, "# Quiz B");
+  let version = "v1";
+  let calls = 0;
+  const compiledSources: string[] = [];
+  const compiler = new LlmCompiler(wiki, compilerSettings, async (_url, { body }) => {
+    calls++;
+    const payload = JSON.parse(body as string) as { messages: { content: string }[] };
+    const { source } = JSON.parse(payload.messages[1].content) as { source: string };
+    assert.notEqual(source, legacySource, "Legacy page without managed_hash should fail before invoking LLM");
+    compiledSources.push(source);
+    return modelResponse(`Compiled ${version} summary of ${source}.`);
+  });
+
+  const run1 = await compiler.compile(course);
+  assert.deepEqual(run1.compiled, [lectureA, quizB]);
+  assert.deepEqual(compiledSources, [lectureA, quizB]);
+  assert.ok(run1.failed.some(item => item.path === legacyPagePath && /Manual review/.test(item.reason)));
+  assert.equal(await readFile(join(data.root, legacyPagePath), "utf8"), mcpLegacy);
+
+  // Update Lecture A to v2, then let MCP append handwritten notes outside the managed block and cite v2.
+  await data.write(lectureA, "# Lecture A v2");
+  await wiki.refreshPaths([{ path: lectureA }]);
+  const currentA = await readFile(join(data.root, pageA), "utf8");
+  const lectureAHashV2 = wiki.findCourse(course).notes.find(note => note.path === lectureA)!.content_hash;
+  const quizBHash = wiki.findCourse(course).notes.find(note => note.path === quizB)!.content_hash;
+  const mcpA = currentA + "\nMCP personal note outside managed block.\n";
+  await wiki.writePage(
+    course,
+    "Compiled/Lecture A.md",
+    mcpA,
+    [
+      { path: lectureA, content_hash: lectureAHashV2 },
+      { path: quizB, content_hash: quizBHash },
+    ],
+    hash(currentA),
+  );
+  // Even though page.sources[lectureA] is already v2, compiled_source_hash is still v1, so BYOK must recompile!
+  assert.ok(wiki.changes(course).source_changed.includes(pageA));
+  version = "v2";
+  const callsBeforeV2 = calls;
+  const run2 = await compiler.compile(course);
+  assert.deepEqual(run2.compiled, [lectureA]);
+  assert.equal(calls, callsBeforeV2 + 1);
+  const updatedA = await readFile(join(data.root, pageA), "utf8");
+  assert.match(updatedA, /Compiled v2 summary of Courses\/CS101\/Lecture A\.md\./);
+  assert.match(updatedA, /MCP personal note outside managed block\./);
+  assert.equal(wiki.findCourse(course).state.pages[pageA].compiled_source_hash, lectureAHashV2);
+
+  // Next compile with no source changes should skip LLM calls.
+  const run3 = await compiler.compile(course);
+  assert.deepEqual(run3.compiled, []);
+  assert.equal(calls, callsBeforeV2 + 1);
+
+  // 3. Delete secondary citation Quiz B while Lecture A still exists: must NOT retire Lecture A's summary!
+  await unlink(join(data.root, quizB));
+  const run4 = await compiler.compile(course);
+  assert.deepEqual(run4.removed, [course + "/Wiki/Compiled/Week 1 Quiz.md"]);
+  assert.deepEqual(run4.compiled, []);
+  const afterQuizDelete = await readFile(join(data.root, pageA), "utf8");
+  assert.match(afterQuizDelete, /Compiled v2 summary of Courses\/CS101\/Lecture A\.md\./);
+  assert.doesNotMatch(afterQuizDelete, /course-wiki:source-removed/);
+  assert.ok(run4.health.verified_sources.includes(lectureA));
+  assert.match(await readFile(join(data.root, course + "/Wiki/Coverage.md"), "utf8"), /Deleted source: Courses\/CS101\/Week 1 Quiz\.md/);
+});
