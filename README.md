@@ -16,7 +16,7 @@ Put each course's Markdown in its own top-level folder, such as `DEMO101/`. Each
 ## Privacy and network access
 
 - Course Wiki has zero telemetry and zero cloud sync. Indexing, search, evidence reads, and health checks run locally.
-- The sidebar writes the requested MCP configuration to the clipboard only when you click **Copy HTTP** or **Copy stdio**. Course Wiki never reads the clipboard.
+- Course Wiki never reads or writes the system clipboard. Clicking **HTTP config** or **Stdio config** displays the snippet in a selected read-only box in the sidebar so you can copy it manually with `Ctrl+C` or `Cmd+C`.
 - The desktop Streamable HTTP MCP server binds only to the loopback address `127.0.0.1`. It is enabled by default and can be disabled in Course Wiki settings. Configure a bearer token to restrict access by local clients. MCP access is read-only by default.
 - Bring-your-own-key (BYOK) compilation is disabled by default. Enter an OpenAI-compatible API base URL, API key, and model in Course Wiki settings, then explicitly run **Compile changes** or **Course Wiki: Compile wiki for current course**. Only this action sends the Markdown and vault-relative paths of the source notes being compiled, plus their note roles and the compilation prompt, to the provider you configured. The key is stored in the plugin's local settings. The plugin uses [Obsidian's native `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) for these provider requests on every platform. It bypasses browser CORS restrictions. Use the final HTTPS API base URL because Obsidian handles redirects. HTTP is accepted for loopback providers only.
 - An MCP client can receive note content through the local connection. Its own model provider and privacy settings govern how it uses that content. If you enable **Allow MCP writes**, the write tool can update Markdown and dependency state within an indexed course's `Wiki/` folder.
@@ -27,7 +27,7 @@ Requires Obsidian 1.8.0 or newer on a supported platform.
 
 ### BRAT
 
-Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.2.3`, and enable **Course Wiki**.
+Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.2.4`, and enable **Course Wiki**.
 
 ### Manual installation
 
@@ -51,7 +51,7 @@ Run the MCP connection from a desktop machine.
 
 ### Streamable HTTP
 
-With Obsidian and Course Wiki running, use the built-in endpoint at `http://127.0.0.1:37215/mcp` from a client on the same machine. HTTP requires no Node.js install or separate bridge. The sidebar shows the active endpoint and offers **Copy HTTP**. If you set a bearer token, configure the client's `Authorization: Bearer <token>` header or its equivalent token setting.
+With Obsidian and Course Wiki running, use the built-in endpoint at `http://127.0.0.1:37215/mcp` from a client on the same machine. HTTP requires no Node.js install or separate bridge. The sidebar shows the active endpoint and offers **HTTP config**. If you set a bearer token, configure the client's `Authorization: Bearer <token>` header or its equivalent token setting.
 
 | Client | Configuration |
 | --- | --- |
@@ -62,9 +62,9 @@ With Obsidian and Course Wiki running, use the built-in endpoint at `http://127.
 
 ### Local stdio bridge and headless mode
 
-For a stdio bridge or the headless CLI, run `npm ci && npm run build` from the source checkout to produce `dist/course-wiki-mcp.mjs`. Keep it at a stable path and run it with Node.js 20 or newer. Set **Stdio entry** in Course Wiki settings to that absolute path before using **Copy stdio**.
+For a stdio bridge or the headless CLI, run `npm ci && npm run build` from the source checkout to produce `dist/course-wiki-mcp.mjs`. Keep it at a stable path and run it with Node.js 20 or newer. Set **Stdio entry** in Course Wiki settings to that absolute path before using **Stdio config**.
 
-The entry checks for a running Obsidian MCP endpoint serving the same vault when it starts. If found, it bridges requests to Obsidian. Otherwise it indexes the vault directly in headless mode. Pass `--config-dir <vault-relative directory>` if your vault uses a custom configuration folder. The CLI defaults to `.obsidian`, and **Copy stdio** uses the folder configured in Obsidian. Pass `--standalone` to always run headless. Headless mode is read-only unless explicitly started with `--allow-write`. If the Obsidian endpoint requires a token, supply it through the stdio client's `COURSE_WIKI_TOKEN` environment variable.
+The entry checks for a running Obsidian MCP endpoint serving the same vault when it starts. If found, it bridges requests to Obsidian. Otherwise it indexes the vault directly in headless mode. Pass `--config-dir <vault-relative directory>` if your vault uses a custom configuration folder. The CLI defaults to `.obsidian`, and **Stdio config** uses the folder configured in Obsidian. Pass `--standalone` to always run headless. Headless mode is read-only unless explicitly started with `--allow-write`. If the Obsidian endpoint requires a token, supply it through the stdio client's `COURSE_WIKI_TOKEN` environment variable.
 
 For **T3 Code**, use the following `command` and `args` in the local environment's MCP configuration. For **Claude Desktop**, merge the entry into `claude_desktop_config.json` via **Settings → Developer → Edit Config**, then fully restart Claude Desktop. Use an absolute path to the Node.js executable if the desktop app's `PATH` cannot find `node`.
 
@@ -79,7 +79,7 @@ For **T3 Code**, use the following `command` and `args` in the local environment
 }
 ```
 
-On Windows, set **Stdio entry** to a path such as `C:\Tools\course-wiki-mcp.mjs`. Use `node` if it is on the MCP client's `PATH`, or enter the full path to `node.exe` under **Node executable**. **Copy stdio** escapes Windows paths and passes paths with spaces as individual arguments.
+On Windows, set **Stdio entry** to a path such as `C:\Tools\course-wiki-mcp.mjs`. Use `node` if it is on the MCP client's `PATH`, or enter the full path to `node.exe` under **Node executable**. **Stdio config** escapes Windows paths and passes paths with spaces as individual arguments.
 
 For **Claude Code** or **Codex**, choose the corresponding command:
 

@@ -16,7 +16,7 @@ Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过�
 ## 隐私与网络说明
 
 - Course Wiki **零遥测、零云端同步**。索引、搜索、证据读取与健康检查全部在本地完成。
-- 仅当你主动点击侧边栏的 **Copy HTTP** 或 **Copy stdio** 按钮时，插件才会将对应的 MCP 配置写入剪贴板；Course Wiki 从不读取剪贴板内容。
+- Course Wiki **从不读取或写入系统剪贴板**。点击侧边栏的 **HTTP config** 或 **Stdio config** 会在侧边栏中展示已全选的只读配置框，由你手动按 `Ctrl+C` / `Cmd+C` 复制。
 - 桌面端内置的 Streamable HTTP MCP 服务仅绑定本机回环地址 `127.0.0.1`。默认开启，可在插件设置中关闭；也可设置 Bearer Token 限制本机客户端访问。MCP 默认只读。
 - 自带密钥（BYOK）编译功能**默认关闭**。仅当你在 Course Wiki 设置中填写 OpenAI 兼容的 API Base URL、API Key 和模型，并手动触发 **Compile changes** 或 **Course Wiki: Compile wiki for current course** 时，插件才会将待编译源笔记的 Markdown 正文、Vault 相对路径、笔记角色与编译提示词发送至你配置的服务商。API Key 仅保存在本机插件设置中。插件在所有平台上均通过 [Obsidian 原生 `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) 发起请求，自动绕过浏览器 CORS 限制。请填写最终的 HTTPS API Base URL（HTTP 仅允许用于本机回环地址）。
 - 接入本地 MCP 的客户端可通过本地连接读取笔记片段，后续如何处理这些内容由该客户端自身的模型服务商与隐私设置决定。若你开启 **Allow MCP writes**，写入工具仅可在已索引课程的 `Wiki/` 子目录内更新 Markdown 和依赖状态，不会修改课程原文或 Course Map。
@@ -27,7 +27,7 @@ Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过�
 
 ### 通过 BRAT 安装
 
-在 Obsidian 社区插件中安装 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，添加 `Yizhi-Q/obsidian-course-wiki` 为测试插件，选择版本 `0.2.3` 并启用 **Course Wiki**。
+在 Obsidian 社区插件中安装 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，添加 `Yizhi-Q/obsidian-course-wiki` 为测试插件，选择版本 `0.2.4` 并启用 **Course Wiki**。
 
 ### 手动安装
 
@@ -51,7 +51,7 @@ MCP 连接需在桌面端使用。
 
 ### Streamable HTTP（推荐，零额外安装）
 
-保持 Obsidian 和 Course Wiki 插件运行后，本机客户端可直接连接内置端点 `http://127.0.0.1:37215/mcp`，无需安装 Node.js 或单独的桥接脚本。侧边栏会显示当前生效的地址并提供 **Copy HTTP** 按钮。若配置了 Bearer Token，请在客户端添加 `Authorization: Bearer <token>` 请求头或对应的 Token 配置。
+保持 Obsidian 和 Course Wiki 插件运行后，本机客户端可直接连接内置端点 `http://127.0.0.1:37215/mcp`，无需安装 Node.js 或单独的桥接脚本。侧边栏会显示当前生效的地址并提供 **HTTP config** 按钮。若配置了 Bearer Token，请在客户端添加 `Authorization: Bearer <token>` 请求头或对应的 Token 配置。
 
 | 客户端 | 配置方式 |
 | --- | --- |
@@ -62,9 +62,9 @@ MCP 连接需在桌面端使用。
 
 ### 本地 stdio 桥接与无头模式
 
-如需使用 `stdio` 桥接或在 Obsidian 关闭时直接无头运行，请从源码目录执行 `npm ci && npm run build` 生成 `dist/course-wiki-mcp.mjs`，将其放在固定路径并使用 Node.js 20+ 运行。在点击侧边栏的 **Copy stdio** 之前，可先在 Course Wiki 设置的 **Stdio entry** 中填入该绝对路径。
+如需使用 `stdio` 桥接或在 Obsidian 关闭时直接无头运行，请从源码目录执行 `npm ci && npm run build` 生成 `dist/course-wiki-mcp.mjs`，将其放在固定路径并使用 Node.js 20+ 运行。在点击侧边栏的 **Stdio config** 之前，可先在 Course Wiki 设置的 **Stdio entry** 中填入该绝对路径。
 
-该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Copy stdio** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
+该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Stdio config** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
 
 **T3 Code** 可在本地环境的 MCP 配置中使用以下 `command` 和 `args`；**Claude Desktop** 可通过 **Settings → Developer → Edit Config** 将其合并进 `claude_desktop_config.json` 并完全重启。如果桌面应用的 `PATH` 找不到 `node`，请填写 Node.js 可执行文件的绝对路径：
 
@@ -79,7 +79,7 @@ MCP 连接需在桌面端使用。
 }
 ```
 
-Windows 用户可将 **Stdio entry** 设为类似 `C:\Tools\course-wiki-mcp.mjs` 的路径；若 `node` 已在客户端的 `PATH` 中则直接填 `node`，否则在 **Node executable** 中填入 `node.exe` 的完整路径。**Copy stdio** 会自动处理 Windows 路径转义和带空格的路径参数。
+Windows 用户可将 **Stdio entry** 设为类似 `C:\Tools\course-wiki-mcp.mjs` 的路径；若 `node` 已在客户端的 `PATH` 中则直接填 `node`，否则在 **Node executable** 中填入 `node.exe` 的完整路径。**Stdio config** 会自动处理 Windows 路径转义和带空格的路径参数。
 
 **Claude Code** 或 **Codex** 可直接运行对应命令：
 

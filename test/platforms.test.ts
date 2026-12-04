@@ -91,12 +91,15 @@ class Element {
   readonly children: Element[] = [];
   value = "";
   text: string;
+  selected = false;
   private readonly events = new Map<string, Listener>();
 
   constructor(readonly tag = "div", options: ElementOptions = {}) { this.text = options.text ?? ""; }
   empty() { this.children.length = 0; }
   addClass() {}
   setAttribute() {}
+  focus() {}
+  select() { this.selected = true; }
   setText(text: string) { this.text = text; }
   createEl(tag: string, options?: ElementOptions) {
     const child = new Element(tag, options);
@@ -132,7 +135,6 @@ class MarkdownView {
 function fixtureApp(desktop = false) {
   const files = new Map<string, Uint8Array>();
   const folders = new Set(["", "DEMO101", "Custom Config"]);
-  const copies: string[] = [];
   const listeners = new Map<string, Listener>();
   const notices: string[] = [];
   const commands: string[] = [];
@@ -292,12 +294,11 @@ function fixtureApp(desktop = false) {
       return dependency;
     },
     Buffer: desktop ? Buffer : undefined,
-    navigator: { clipboard: { writeText: (text: string) => { copies.push(text); return Promise.resolve(); } } },
     window: { setTimeout: setTimer, clearTimeout: clearTimer, crypto: {} },
     AbortController, AbortSignal, TextEncoder, TextDecoder, URL, Headers, atob, btoa, setTimeout, clearTimeout,
   };
   return {
-    context, module, commands, copies, files, notices, imports, requests, sidebar, note, vault, flushTimers,
+    context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers,
     settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
   };
 }
@@ -379,9 +380,10 @@ void test("bundled plugin loads and runs the mobile workflow without Node module
   }
 });
 
-void test("desktop plugin serves the Vault API index and writes to the clipboard only on Copy clicks", async () => {
+void test("desktop plugin serves the Vault API index and displays selectable MCP configs without clipboard APIs", async () => {
   const app = fixtureApp(true);
   const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  assert.doesNotMatch(bundle, /\bclipboard\b/i);
   runInNewContext(bundle, app.context, { filename: "main.js" });
   const plugin = new app.module.exports.default();
   try {
@@ -402,13 +404,18 @@ void test("desktop plugin serves the Vault API index and writes to the clipboard
     for (const name of ["Loopback port", "Additional excluded directories", "API key"]) assert.ok(definitions.includes(name));
     tab.display();
     assert.ok(tab.containerEl.descendants().some(item => item.text === "Loopback port"));
-    assert.deepEqual(app.copies, []);
     const sidebar = app.sidebar.view!.contentEl;
-    sidebar.descendants().find(item => item.tag === "button" && item.text === "Copy stdio")!.dispatch("click");
-    sidebar.descendants().find(item => item.tag === "button" && item.text === "Copy HTTP")!.dispatch("click");
-    assert.equal(app.copies.length, 2);
-    assert.match(app.copies[0], /"--config-dir",\s*"Custom Config"/);
-    assert.match(app.copies[1], /127\.0\.0\.1/);
+    assert.equal(sidebar.descendants().find(item => item.tag === "textarea"), undefined);
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "Stdio config")!.dispatch("click");
+    const stdioBox = sidebar.descendants().find(item => item.tag === "textarea")!;
+    assert.ok(stdioBox.selected);
+    assert.match(stdioBox.value, /"--config-dir",\s*"Custom Config"/);
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "HTTP config")!.dispatch("click");
+    const httpBox = sidebar.descendants().find(item => item.tag === "textarea")!;
+    assert.ok(httpBox.selected);
+    assert.match(httpBox.value, /127\.0\.0\.1/);
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "Hide")!.dispatch("click");
+    assert.equal(sidebar.descendants().find(item => item.tag === "textarea"), undefined);
   } finally {
     plugin.settings.mcpEnabled = false;
     await plugin.restartServer();

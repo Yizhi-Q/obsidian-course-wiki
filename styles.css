@@ -3,6 +3,9 @@
 .course-wiki-panel { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); margin-bottom: 8px; padding: 10px; }
 .course-wiki-panel h4 { margin: 0 0 5px; }
 .course-wiki-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.course-wiki-config-panel { margin-top: 8px; }
+.course-wiki-config-hint { align-items: center; color: var(--text-muted); display: flex; font-size: var(--font-ui-smaller); gap: 6px; justify-content: space-between; margin-bottom: 4px; }
+.course-wiki-config { box-sizing: border-box; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); min-height: 110px; resize: vertical; width: 100%; }
 .course-wiki input[type="search"] { width: 100%; }
 .course-wiki-search-scope { margin-top: 6px; max-width: 100%; }
 .course-wiki-results { display: grid; gap: 6px; margin-top: 6px; }

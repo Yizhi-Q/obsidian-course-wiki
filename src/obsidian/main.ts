@@ -211,12 +211,9 @@ export default class CourseWikiPlugin extends Plugin {
     await this.app.workspace.revealLeaf(leaf);
   }
 
-  async copyConfig(kind: "stdio" | "http", format: "json" | "codex" = "json") {
-    if (!this.root) return;
-    try {
-      await navigator.clipboard.writeText(mcpConfig(this.settings, this.root, kind, format, this.app.vault.configDir));
-      new Notice("Course Wiki MCP configuration copied");
-    } catch (error) { new Notice(`Could not copy configuration: ${errorMessage(error)}`); }
+  formatConfig(kind: "stdio" | "http", format: "json" | "codex" = "json") {
+    if (!this.root) return undefined;
+    return mcpConfig(this.settings, this.root, kind, format, this.app.vault.configDir);
   }
 
   async jump(hit: SearchHit) {

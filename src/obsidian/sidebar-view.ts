@@ -19,6 +19,8 @@ export class Sidebar extends ItemView {
   private toggle?: HTMLButtonElement;
   private restart?: HTMLButtonElement;
   private format?: HTMLSelectElement;
+  private configPanel?: HTMLElement;
+  private configKind?: "stdio" | "http";
   private healthGeneration = 0;
   private searchTimer?: number;
   private events?: AbortController;
@@ -39,12 +41,16 @@ export class Sidebar extends ItemView {
       const actions = server.createDiv({ cls: "course-wiki-actions" });
       this.toggle = this.button(actions, "Start MCP", () => this.owner.toggleServer());
       this.restart = this.button(actions, "Restart", () => this.owner.restartServer());
-      const copy = server.createDiv({ cls: "course-wiki-actions" });
-      this.format = copy.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
+      const configActions = server.createDiv({ cls: "course-wiki-actions" });
+      this.format = configActions.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
       this.format.createEl("option", { value: "json", text: "T3 / Claude JSON" });
       this.format.createEl("option", { value: "codex", text: "Codex TOML" });
-      this.button(copy, "Copy stdio", () => this.owner.copyConfig("stdio", this.copyFormat()));
-      this.button(copy, "Copy HTTP", () => this.owner.copyConfig("http", this.copyFormat()));
+      this.format.addEventListener("change", () => {
+        if (this.configKind) this.showConfig(this.configKind);
+      }, { signal: this.events.signal });
+      this.button(configActions, "Stdio config", () => { this.showConfig("stdio"); return Promise.resolve(); });
+      this.button(configActions, "HTTP config", () => { this.showConfig("http"); return Promise.resolve(); });
+      this.configPanel = server.createDiv({ cls: "course-wiki-config-panel" });
     } else {
       this.status.setText(mobileMcpNotice);
     }
@@ -79,7 +85,30 @@ export class Sidebar extends ItemView {
     return button;
   }
 
-  private copyFormat() { return this.format?.value === "codex" ? "codex" : "json"; }
+  private configFormat() { return this.format?.value === "codex" ? "codex" : "json"; }
+
+  private showConfig(kind: "stdio" | "http") {
+    const panel = this.configPanel;
+    if (!panel) return;
+    const text = this.owner.formatConfig(kind, this.configFormat());
+    panel.empty();
+    if (!text) { this.configKind = undefined; return; }
+    this.configKind = kind;
+    const header = panel.createDiv({ cls: "course-wiki-config-hint" });
+    header.createSpan({ text: "Selected below — press Ctrl+C or Cmd+C to copy." });
+    this.button(header, "Hide", () => {
+      this.configKind = undefined;
+      panel.empty();
+      return Promise.resolve();
+    });
+    const area = panel.createEl("textarea", {
+      cls: "course-wiki-config",
+      attr: { readonly: "true", rows: "7", "aria-label": "MCP configuration" },
+    });
+    area.value = text;
+    area.focus();
+    area.select();
+  }
 
   private search() {
     const query = this.searchInput.value.trim();
