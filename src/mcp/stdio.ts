@@ -1,29 +1,29 @@
 import { createInterface } from "node:readline";
 import { once } from "node:events";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CourseWiki } from "../core/course-wiki.ts";
-import { decode, hash } from "../core/bytes.ts";
-import { bridgeRoot, NodeVaultStore } from "../node/vault-store.ts";
-import { defaultPort, pathHeader, validPort } from "./config.ts";
+import { hash } from "../core/bytes.ts";
+import { requestHttp, readHeader, readHttpJson } from "../node/http-client.ts";
+import { defaultConfigDir, readLocalSettings } from "../node/settings.ts";
+import { NodeVaultStore } from "../node/vault-store.ts";
+import { bridgeRoot, defaultPort, pathHeader, validPort } from "./config.ts";
 import { errorMessage, Protocol, rpcError } from "./protocol.ts";
 
-interface LocalSettings {
-  port?: number;
-  exclusions?: unknown;
-}
-
-async function detectBridge(port: number, vaultHash: string, token: string) {
-  const url = `http://127.0.0.1:${port}/mcp`;
+async function detectBridge(port: number, allowedVaults: Set<string>, token: string) {
+  const url = new URL(`http://127.0.0.1:${port}/mcp`);
+  let vaultHash: string | undefined;
   try {
-    const response = await fetch(url, { method: "GET", redirect: "error", signal: AbortSignal.timeout(500) });
-    void response.body?.cancel();
-    if (response.headers.get(pathHeader) !== vaultHash) return null;
+    const response = await requestHttp(url, { method: "GET", signal: AbortSignal.timeout(500) });
+    vaultHash = readHeader(response.headers, pathHeader);
+    response.destroy();
+    if (!vaultHash || !allowedVaults.has(vaultHash)) return null;
   } catch {
     return null;
   }
-  return async (message: unknown) => {
-    const response = await fetch(url, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+  return async (message: unknown): Promise<unknown> => {
+    const response = await requestHttp(url, {
+      method: "POST", signal: AbortSignal.timeout(30_000),
       headers: {
         Accept: "application/json, text/event-stream",
         "Content-Type": "application/json",
@@ -31,37 +31,45 @@ async function detectBridge(port: number, vaultHash: string, token: string) {
       },
       body: JSON.stringify(message),
     });
-    if (response.headers.get(pathHeader) !== vaultHash) throw new Error("Obsidian MCP no longer serves this vault. Reconnect the stdio client.");
-    if (response.status === 401) {
-      void response.body?.cancel();
+    if (readHeader(response.headers, pathHeader) !== vaultHash) {
+      response.destroy();
+      throw new Error("Obsidian MCP no longer serves this vault. Reconnect the stdio client.");
+    }
+    if (response.statusCode === 401) {
+      response.destroy();
       throw new Error("Obsidian MCP requires COURSE_WIKI_TOKEN in the stdio client's environment");
     }
-    if (response.status === 202) return undefined;
-    return response.json();
+    if (response.statusCode === 202) {
+      response.destroy();
+      return undefined;
+    }
+    return readHttpJson(response);
   };
 }
 
 async function run() {
   const { values } = parseArgs({ options: {
     vault: { type: "string" }, port: { type: "string" }, "standalone": { type: "boolean" },
-    "allow-write": { type: "boolean" }, exclude: { type: "string", multiple: true }, help: { type: "boolean" },
+    "config-dir": { type: "string" }, "allow-write": { type: "boolean" },
+    exclude: { type: "string", multiple: true }, help: { type: "boolean" },
   } });
   if (values.help) {
-    process.stderr.write("Usage: node course-wiki-mcp.mjs --vault <path> [--port <port>] [--standalone] [--allow-write] [--exclude <directory glob>]\n");
+    process.stderr.write("Usage: node course-wiki-mcp.mjs --vault <path> [--config-dir <vault-relative directory>] [--port <port>] [--standalone] [--allow-write] [--exclude <directory glob>]\n");
     return;
   }
   if (!values.vault) throw new Error("--vault is required");
   const store = new NodeVaultStore(values.vault);
   const root = await store.canonicalRoot();
-  const settings: LocalSettings = await store.readFile(".obsidian/plugins/course-wiki/data.json").then(raw => {
-    if (!raw) return {};
-    try { return JSON.parse(decode(raw)) ?? {}; } catch { return {}; }
-  });
+  const configDir = values["config-dir"] ?? defaultConfigDir;
+  const settings = await readLocalSettings(store, configDir);
   const port = values.port === undefined ? settings.port ?? defaultPort : Number(values.port);
-  if (!validPort(port)) throw new Error("Invalid --port");
-  const bridge = values.standalone ? null : await detectBridge(port, hash(bridgeRoot(root)), process.env.COURSE_WIKI_TOKEN ?? "");
-  const exclusions = values.exclude ?? (Array.isArray(settings.exclusions) ? settings.exclusions.filter(item => typeof item === "string") : []);
-  const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions), () => Boolean(values["allow-write"]));
+  if (typeof port !== "number" || !validPort(port)) throw new Error("Invalid --port");
+  // Obsidian exposes the adapter path. Accept that spelling and the canonical
+  // path so the bridge still supports a vault passed through a symlink.
+  const vaultHashes = new Set([root, resolve(values.vault)].map(path => hash(bridgeRoot(path, process.platform === "win32"))));
+  const bridge = values.standalone ? null : await detectBridge(port, vaultHashes, process.env.COURSE_WIKI_TOKEN ?? "");
+  const exclusions = values.exclude ?? settings.exclusions;
+  const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions, undefined, configDir), () => Boolean(values["allow-write"]));
   const handle = bridge ?? ((message: unknown) => protocol!.handle(message));
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   for await (const line of input) {
@@ -77,8 +85,7 @@ async function run() {
       try {
         reply = await handle(message);
       } catch (error) {
-        const candidate = message as { id?: unknown } | null;
-        const id = candidate?.id;
+        const id = message && typeof message === "object" && "id" in message ? message.id : undefined;
         if (typeof id === "string" || typeof id === "number") reply = rpcError(id, -32000, errorMessage(error));
       }
     }

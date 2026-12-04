@@ -8,17 +8,17 @@ import { parseArgs } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
-import { decode } from "../src/core/bytes.ts";
+import { defaultConfigDir, readLocalSettings } from "../src/node/settings.ts";
 import { NodeVaultStore } from "../src/node/vault-store.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { splitLines } from "../src/core/markdown-parser.ts";
 import { fixture, lab, lecture } from "../test/fixture.ts";
 
 const { values } = parseArgs({ options: { vault: { type: "string" }, "deployment-check": { type: "boolean" } } });
-const plugin = ".obsidian/plugins/course-wiki";
+const plugin = `${defaultConfigDir}/plugins/course-wiki`;
 const project = fileURLToPath(new URL("..", import.meta.url));
 const assets = ["main.js", "manifest.json", "styles.css"];
-const deploymentDirectories = [".obsidian/plugins", plugin];
+const deploymentDirectories = [`${defaultConfigDir}/plugins`, plugin];
 
 async function vaultSnapshot(root: string, deploying = false) {
   const rows: string[] = [];
@@ -35,7 +35,7 @@ async function vaultSnapshot(root: string, deploying = false) {
       rows.push(JSON.stringify([relative, "symlink", await readlink(path), info.mtimeMs]));
     } else if (info.isFile()) {
       const digest = createHash("sha256");
-      for await (const chunk of createReadStream(path)) digest.update(chunk);
+      for await (const chunk of createReadStream(path) as AsyncIterable<Buffer>) digest.update(chunk);
       rows.push(JSON.stringify([relative, "file", info.mode, info.size, info.mtimeMs, digest.digest("hex")]));
     }
   }
@@ -45,18 +45,8 @@ async function vaultSnapshot(root: string, deploying = false) {
 
 async function accept(root: string, usingFixture: boolean) {
   const store = new NodeVaultStore(root);
-  const settings = await store.readFile(`${plugin}/data.json`);
-  let exclusions: string[] = [];
-  if (settings) {
-    try {
-      const saved = JSON.parse(decode(settings))?.exclusions;
-      if (Array.isArray(saved)) exclusions = saved.filter(item => typeof item === "string");
-    } catch {
-      // The stdio server also ignores invalid settings JSON.
-    }
-  }
-
-  const wiki = new CourseWiki(store, exclusions);
+  const { exclusions } = await readLocalSettings(store, defaultConfigDir);
+  const wiki = new CourseWiki(store, exclusions, undefined, defaultConfigDir);
   await wiki.refresh();
   const courses = wiki.list().map(({ course, notes }) => ({ course, notes }));
   await wiki.refresh();
@@ -109,7 +99,7 @@ try {
   const root = await realpath(values.vault ?? demo!.root);
   if (demo) await demo.write(`${plugin}/data.json`, '{"port":37215,"exclusions":["ignore-*"]}');
   if (demo && values["deployment-check"]) {
-    await demo.write(".obsidian/community-plugins.json", '["course-wiki"]');
+    await demo.write(`${defaultConfigDir}/community-plugins.json`, '["course-wiki"]');
   }
 
   const before = await vaultSnapshot(root);

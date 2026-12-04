@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { clearTimeout as clearDeadline, setTimeout as startDeadline } from "node:timers";
 import { Protocol, errorMessage, protocolVersions, rpcError } from "./protocol.ts";
 
 import { pathHeader, validPort } from "./config.ts";
@@ -55,10 +56,10 @@ export class HttpMcp {
     this.server = undefined;
     if (!server) return;
     await new Promise<void>((resolve, reject) => {
-      const deadline = setTimeout(() => server.closeAllConnections(), 3000);
+      const deadline = startDeadline(() => server.closeAllConnections(), 3000);
       deadline.unref();
       server.close(error => {
-        clearTimeout(deadline);
+        clearDeadline(deadline);
         if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
         else resolve();
       });
@@ -111,8 +112,7 @@ export class HttpMcp {
     if (Number(request.headers["content-length"]) > maximum) { send(response, 413); return; }
     const chunks: Buffer[] = [];
     let size = 0;
-    for await (const piece of request.iterator({ destroyOnReturn: false })) {
-      const chunk = Buffer.isBuffer(piece) ? piece : Buffer.from(piece);
+    for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
       size += chunk.length;
       if (size > maximum) {
         response.setHeader("Connection", "close");

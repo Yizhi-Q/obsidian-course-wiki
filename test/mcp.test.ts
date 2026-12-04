@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,10 +8,12 @@ import { test, type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { bridgeRoot, NodeVaultStore } from "../src/node/vault-store.ts";
+import { NodeVaultStore } from "../src/node/vault-store.ts";
+import { readHttpJson, requestHttp } from "../src/node/http-client.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { hash } from "../src/core/bytes.ts";
 import { HttpMcp } from "../src/mcp/http.ts";
+import { bridgeRoot, pathHeader } from "../src/mcp/config.ts";
 import { Protocol } from "../src/mcp/protocol.ts";
 import { fixture, lecture } from "./fixture.ts";
 
@@ -29,7 +32,9 @@ async function exercise(client: Client) {
   assert.equal((await client.listResources()).resources[0].uri, "course-wiki://courses");
   assert.equal((await client.listResourceTemplates()).resourceTemplates.length, 1);
   const resource = (await client.readResource({ uri: "course-wiki://courses" })).contents[0];
-  assert.ok("text" in resource && typeof resource.text === "string" && JSON.parse(resource.text).some((item: { course: string }) => item.course === "DEMO101"));
+  assert.ok("text" in resource && typeof resource.text === "string");
+  const coverage = JSON.parse(resource.text) as { course: string }[];
+  assert.ok(coverage.some(item => item.course === "DEMO101"));
   const courses = await client.callTool({ name: "wiki_list_courses" });
   assert.ok(Array.isArray((courses.structuredContent as { items?: unknown[] }).items));
   const changes = await client.callTool({ name: "wiki_scan_changes", arguments: { course: "DEMO101" } });
@@ -41,7 +46,8 @@ async function exercise(client: Client) {
   const table = await client.callTool({ name: "wiki_read_table", arguments: { evidence_id } });
   assert.equal((table.structuredContent as { rows: string[][] }).rows.length, 3);
   const proof = (await client.readResource({ uri: `course-wiki://evidence/${evidence_id}` })).contents[0];
-  assert.ok("text" in proof && typeof proof.text === "string" && JSON.parse(proof.text).path === lecture);
+  assert.ok("text" in proof && typeof proof.text === "string");
+  assert.equal((JSON.parse(proof.text) as { path: string }).path, lecture);
   const related = await client.callTool({ name: "wiki_related", arguments: { path: lecture } });
   assert.equal((related.structuredContent as { embeds: unknown[] }).embeds.length, 1);
   const report = await client.callTool({ name: "wiki_verify", arguments: { course: "DEMO101" } });
@@ -62,13 +68,13 @@ function startStdio(t: TestContext, root: string, args: string[], env?: Record<s
   return { client, transport };
 }
 
-test("SDK Streamable HTTP end to end with authorization and write gating", async t => {
+void test("SDK Streamable HTTP end to end with authorization and write gating", async t => {
   const data = await fixture();
   t.after(data.close);
   const store = new NodeVaultStore(data.root);
   const wiki = new CourseWiki(store);
   let writeEnabled = false;
-  const http = new HttpMcp(new Protocol(wiki, () => writeEnabled), hash(bridgeRoot(await store.canonicalRoot())));
+  const http = new HttpMcp(new Protocol(wiki, () => writeEnabled), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")));
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
   const url = new URL(http.url!);
@@ -82,16 +88,19 @@ test("SDK Streamable HTTP end to end with authorization and write gating", async
   assert.equal((await writePage(client)).isError, undefined);
   assert.equal(await readFile(join(data.root, "DEMO101/Wiki/New.md"), "utf8"), "# Wiki page");
 
-  const post = (headers: Record<string, string> = {}, body = JSON.stringify({ jsonrpc: "2.0", id: 10, method: "ping" })) =>
-    fetch(url, { method: "POST", headers: {
+  const post = async (headers: Record<string, string> = {}, body = JSON.stringify({ jsonrpc: "2.0", id: 10, method: "ping" })) => {
+    const response = await requestHttp(url, { method: "POST", headers: {
       Accept: "application/json, text/event-stream", "Content-Type": "application/json", Authorization: "Bearer test-bearer", ...headers,
     }, body });
-  assert.equal((await post({ Authorization: "Bearer invalid" })).status, 401);
-  assert.equal((await post({ Origin: "https://website.invalid" })).status, 403);
-  assert.equal((await post({ Origin: url.origin })).status, 200);
-  assert.equal((await post({ "MCP-Protocol-Version": "invalid" })).status, 400);
-  assert.equal((await post({}, "{")).status, 400);
-  assert.equal((await post({}, '{"jsonrpc":"2.0","method":"notifications/initialized"}')).status, 202);
+    response.resume();
+    return response.statusCode;
+  };
+  assert.equal(await post({ Authorization: "Bearer invalid" }), 401);
+  assert.equal(await post({ Origin: "https://website.invalid" }), 403);
+  assert.equal(await post({ Origin: url.origin }), 200);
+  assert.equal(await post({ "MCP-Protocol-Version": "invalid" }), 400);
+  assert.equal(await post({}, "{"), 400);
+  assert.equal(await post({}, '{"jsonrpc":"2.0","method":"notifications/initialized"}'), 202);
   const rebinding = await new Promise<number | undefined>((resolve, reject) => {
     const req = request(url, { method: "GET", headers: { Host: `website.invalid:${url.port}` } }, response => {
       response.resume();
@@ -105,7 +114,7 @@ test("SDK Streamable HTTP end to end with authorization and write gating", async
   await assert.rejects(second.start(Number(url.port)), /already in use/);
 });
 
-test("SDK stdio automatically falls back to headless, read-only by default", async t => {
+void test("SDK stdio automatically falls back to headless, read-only by default", async t => {
   const data = await fixture();
   t.after(data.close);
   const { client, transport } = startStdio(t, data.root, ["--port", "1", "--exclude", "ignore-*"]);
@@ -114,25 +123,60 @@ test("SDK stdio automatically falls back to headless, read-only by default", asy
   assert.equal((await writePage(client)).isError, true);
 });
 
-test("stdio discovers configured plugin port, uses plugin exclusions and respects plugin auth and writes", async t => {
+void test("stdio discovers configured plugin port, uses plugin exclusions and respects plugin auth and writes", async t => {
   const data = await fixture();
   t.after(data.close);
   const store = new NodeVaultStore(data.root, "Plugin Vault Name");
   const wiki = new CourseWiki(store, ["ignore-*"]);
-  const http = new HttpMcp(new Protocol(wiki, () => false), hash(bridgeRoot(await store.canonicalRoot())));
+  const http = new HttpMcp(new Protocol(wiki, () => false), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")));
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
-  await data.write(".obsidian/plugins/course-wiki/data.json", JSON.stringify({ port: Number(new URL(http.url!).port) }));
-  const refused = startStdio(t, data.root, [], { COURSE_WIKI_TOKEN: "" });
+  await data.write("Custom Config/plugins/course-wiki/data.json", JSON.stringify({ port: Number(new URL(http.url!).port), exclusions: ["ignore-*", 123] }));
+  await data.write("Custom Config/Private fixture.md", "# Excluded config folder");
+  const config = ["--config-dir", "Custom Config"];
+  const refused = startStdio(t, data.root, config, { COURSE_WIKI_TOKEN: "" });
   await assert.rejects(refused.client.connect(refused.transport), /COURSE_WIKI_TOKEN/);
-  const bridge = startStdio(t, data.root, ["--allow-write"], { COURSE_WIKI_TOKEN: "test-bearer" });
+  const bridge = startStdio(t, data.root, [...config, "--allow-write"], { COURSE_WIKI_TOKEN: "test-bearer" });
   await bridge.client.connect(bridge.transport);
   const search = await bridge.client.callTool({ name: "wiki_search", arguments: { query: "ViT", limit: 1 } });
   const { obsidian_uri } = (search.structuredContent as { items: { obsidian_uri: string }[] }).items[0];
   assert.equal(new URL(obsidian_uri).searchParams.get("vault"), "Plugin Vault Name");
   assert.equal((await writePage(bridge.client)).isError, true);
-  const headless = startStdio(t, data.root, ["--standalone", "--allow-write"]);
+  const headless = startStdio(t, data.root, [...config, "--standalone", "--allow-write"]);
   await headless.client.connect(headless.transport);
+  const courses = await headless.client.callTool({ name: "wiki_list_courses" });
+  const { items } = courses.structuredContent as { items: { course: string; notes: number }[] };
+  assert.deepEqual(items.map(({ course, notes }) => ({ course, notes })), [{ course: "DEMO101", notes: 7 }, { course: "DEMO202", notes: 1 }]);
   assert.equal((await writePage(headless.client, "../Outside.md")).isError, true);
   assert.equal((await writePage(headless.client)).isError, undefined);
+});
+
+void test("stdio falls back when bridge discovery redirects and the Node transport aborts while reading", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const store = new NodeVaultStore(data.root);
+  const vaultHash = hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32"));
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? "");
+    if (req.url === "/slow") {
+      res.writeHead(200, { "Content-Type": "application/json" }).flushHeaders();
+      return;
+    }
+    res.writeHead(302, { Location: "/slow", [pathHeader]: vaultHash }).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const { client, transport } = startStdio(t, data.root, ["--port", String(address.port)]);
+  await client.connect(transport);
+  await client.ping();
+  assert.deepEqual(requests, ["/mcp"]);
+  const controller = new AbortController();
+  const response = await requestHttp(new URL(`http://127.0.0.1:${address.port}/slow`), { method: "GET", signal: controller.signal });
+  const json = readHttpJson(response);
+  controller.abort();
+  await assert.rejects(json, /aborted/i);
 });

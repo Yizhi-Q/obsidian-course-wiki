@@ -3,7 +3,7 @@ import { basename, relativePath, safeParts } from "./vault-path.ts";
 import type { VaultStore } from "./vault-store.ts";
 import { normalize, parseMarkdown, type ParsedMarkdown } from "./markdown-parser.ts";
 
-export const defaultExclusions = [".obsidian", "*assets", "tmp", "output", "Unlinked attachments"];
+export const defaultExclusions = ["*assets", "tmp", "output", "Unlinked attachments"];
 export const stateName = ".wiki_state.json";
 export const removedSourceMarker = "<!-- course-wiki:source-removed -->";
 export const roles = ["wiki", "map", "lecture", "quiz", "lab", "revision", "cheatsheet", "other"] as const;
@@ -56,10 +56,12 @@ export function classify(path: string, type?: string): Role {
 export class VaultScanner {
   readonly store: VaultStore;
   private readonly exclusions: RegExp[];
+  private readonly configDir?: string;
   private cache = new Map<string, Note>();
 
-  constructor(store: VaultStore, exclusions: string[] = []) {
+  constructor(store: VaultStore, exclusions: string[] = [], configDir?: string) {
     this.store = store;
+    this.configDir = configDir ? relativePath(configDir) : undefined;
     this.exclusions = [...defaultExclusions, ...exclusions].map(pattern => {
       const escaped = pattern.trim().split("*").map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
       return new RegExp(`^${escaped}$`, "i");
@@ -111,8 +113,9 @@ export class VaultScanner {
   async linkablePaths() {
     const walk = async (parent: string): Promise<string[]> => {
       const entries = await this.store.list(parent);
-      const paths = await Promise.all(entries.filter(entry => !entry.name.startsWith(".")).map(entry => {
+      const paths = await Promise.all(entries.filter(entry => !entry.name.startsWith(".")).map(async entry => {
         const path = parent ? `${parent}/${entry.name}` : entry.name;
+        if (path === this.configDir) return [];
         return entry.kind === "directory" ? walk(path) : [path];
       }));
       return paths.flat();
@@ -122,9 +125,9 @@ export class VaultScanner {
 
   private async discover(relative: string): Promise<string[]> {
     const entries = await this.store.list(relative);
-    const paths = await Promise.all(entries.map(entry => {
-      if (this.excluded(entry.name)) return [];
+    const paths = await Promise.all(entries.map(async entry => {
       const path = `${relative}/${entry.name}`;
+      if (path === this.configDir || this.excluded(entry.name)) return [];
       if (entry.kind === "directory") return this.discover(path);
       return /\.md$/i.test(entry.name) ? [path] : [];
     }));
@@ -134,7 +137,9 @@ export class VaultScanner {
   async scan() {
     const entries = await this.store.list("");
     const next = new Map<string, Note>();
-    const groups = await Promise.all(entries.filter(entry => entry.kind === "directory" && !this.excluded(entry.name)).map(async ({ name: course }) => {
+    const groups = await Promise.all(entries.filter(entry =>
+      entry.kind === "directory" && entry.name !== this.configDir && !this.excluded(entry.name),
+    ).map(async ({ name: course }) => {
       const paths = await this.discover(course);
       const notes: Note[] = [];
       // Limit concurrent opens for large courses.

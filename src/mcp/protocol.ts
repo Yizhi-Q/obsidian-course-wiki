@@ -1,11 +1,11 @@
+import manifest from "../../manifest.json" with { type: "json" };
 import type { CourseWiki } from "../core/course-wiki.ts";
 import { roles } from "../core/vault-scanner.ts";
 import { prompts, promptText } from "./prompts.ts";
 import type { SearchInput } from "../core/search-engine.ts";
-import type { EvidenceInput } from "../core/evidence-reader.ts";
 import type { Citation } from "../core/wiki-manager.ts";
 
-export const serverInfo = { name: "course-wiki", version: "0.1.0" };
+export const serverInfo = { name: manifest.id, version: manifest.version };
 export const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 type ObjectValue = Record<string, unknown>;
@@ -82,7 +82,7 @@ export class Protocol {
     if (!Object.hasOwn(message, "id")) return undefined; // Notifications never emit a JSON-RPC reply.
     const id = message.id as Id;
     if (message.params !== undefined && !record(message.params)) return rpcError(id, -32602, "Invalid params");
-    const params = message.params as ObjectValue | undefined ?? {};
+    const params = message.params ?? {};
     const result = (value: unknown) => ({ jsonrpc: "2.0" as const, id, result: value });
     try {
       switch (method) {
@@ -100,7 +100,7 @@ export class Protocol {
         case "prompts/get": {
           if (typeof params.name !== "string" || (params.arguments !== undefined && !record(params.arguments))) return rpcError(id, -32602, "Invalid prompt params");
           try {
-            const text = promptText(params.name, params.arguments as ObjectValue | undefined ?? {});
+            const text = promptText(params.name, params.arguments ?? {});
             return result({ messages: [{ role: "user", content: { type: "text", text } }] });
           } catch (error) {
             return rpcError(id, -32602, errorMessage(error));
@@ -149,8 +149,8 @@ export class Protocol {
       }));
       case "wiki_scan_changes": return typeof args.course === "string" ? this.wiki.changes(args.course) : this.wiki.changes();
       case "wiki_search": return this.wiki.search(args as unknown as SearchInput);
-      case "wiki_read_evidence": return this.wiki.reader.read(args as EvidenceInput);
-      case "wiki_read_table": return this.wiki.reader.table(args as EvidenceInput & { table_index?: number });
+      case "wiki_read_evidence": return this.wiki.reader.read(args);
+      case "wiki_read_table": return this.wiki.reader.table(args);
       case "wiki_related": return this.wiki.related(args.path as string);
       case "wiki_write_page": return this.wiki.writePage(args.course as string, args.relative_path as string, args.content as string, args.cited_sources as (string | Citation)[] | undefined);
       case "wiki_verify": return this.wiki.verify(args.course as string);

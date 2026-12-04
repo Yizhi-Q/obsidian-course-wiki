@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -8,11 +9,12 @@ import { hash } from "../src/core/bytes.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { decodeEvidence } from "../src/core/evidence-reader.ts";
 import { defaultPort, mcpConfig } from "../src/mcp/config.ts";
+import { readHttpJson, requestHttp } from "../src/node/http-client.ts";
 import { NodeVaultStore } from "../src/node/vault-store.ts";
 import type CourseWikiPlugin from "../src/obsidian/main.ts";
 import { fixture, lab, lecture, original } from "./fixture.ts";
 
-test("CRLF and Windows paths keep exact lines, table bytes, links and evidence consistent", async t => {
+void test("CRLF and Windows paths keep exact lines, table bytes, links and evidence consistent", async t => {
   const data = await fixture();
   t.after(data.close);
   const crlf = original.replaceAll("\n", "\r\n");
@@ -67,17 +69,19 @@ test("CRLF and Windows paths keep exact lines, table bytes, links and evidence c
   assert.equal(await readFile(join(data.root, written.path), "utf8"), "# Updated");
 });
 
-test("Windows MCP configurations preserve executable and vault paths as individual arguments", () => {
+void test("Windows MCP configurations preserve executable and vault paths as individual arguments", () => {
   const root = String.raw`C:\Course Notes\Vault`;
   const nodeCommand = String.raw`C:\Program Files\nodejs\node.exe`;
   const stdioEntry = String.raw`D:\Local Tools\course-wiki-mcp.mjs`;
   const settings = { port: defaultPort, token: "", nodeCommand, stdioEntry };
   const expected = [stdioEntry, "--vault", root, "--port", "37215"];
-  const stdio = JSON.parse(mcpConfig(settings, root, "stdio", "json")).mcpServers["course-wiki"];
+  const parse = (config: string) => (JSON.parse(config) as { mcpServers: { "course-wiki": unknown } }).mcpServers["course-wiki"];
+  const stdio = parse(mcpConfig(settings, root, "stdio", "json"));
   assert.deepEqual(stdio, { type: "stdio", command: nodeCommand, args: expected });
   assert.ok(mcpConfig(settings, root, "stdio", "codex").includes(`args = ${JSON.stringify(expected)}`));
-  assert.equal(JSON.parse(mcpConfig({ ...settings, nodeCommand: "" }, root, "stdio", "json")).mcpServers["course-wiki"].command, "node");
-  assert.equal(JSON.parse(mcpConfig(settings, root, "http", "json")).mcpServers["course-wiki"].url, "http://127.0.0.1:37215/mcp");
+  assert.deepEqual(parse(mcpConfig({ ...settings, nodeCommand: "" }, root, "stdio", "json", "Custom Config")),
+    { type: "stdio", command: "node", args: [...expected, "--config-dir", "Custom Config"] });
+  assert.deepEqual(parse(mcpConfig(settings, root, "http", "json")), { type: "http", url: "http://127.0.0.1:37215/mcp" });
 });
 
 type ElementOptions = { text?: string };
@@ -92,6 +96,7 @@ class Element {
   constructor(readonly tag = "div", options: ElementOptions = {}) { this.text = options.text ?? ""; }
   empty() { this.children.length = 0; }
   addClass() {}
+  setAttribute() {}
   setText(text: string) { this.text = text; }
   createEl(tag: string, options?: ElementOptions) {
     const child = new Element(tag, options);
@@ -109,7 +114,9 @@ class TFile {
   constructor(readonly path: string) {}
 }
 
-class FileSystemAdapter {}
+class FileSystemAdapter {
+  getBasePath() { return "/path/to/Vault"; }
+}
 
 class MarkdownView {
   opened?: { file: TFile; options: unknown };
@@ -122,9 +129,10 @@ class MarkdownView {
   };
 }
 
-function mobileApp() {
+function fixtureApp(desktop = false) {
   const files = new Map<string, Uint8Array>();
-  const folders = new Set(["", "DEMO101"]);
+  const folders = new Set(["", "DEMO101", "Custom Config"]);
+  const copies: string[] = [];
   const listeners = new Map<string, Listener>();
   const notices: string[] = [];
   const commands: string[] = [];
@@ -167,7 +175,8 @@ function mobileApp() {
     files.set(path, new Uint8Array(data));
   };
   const vault = {
-    adapter: {
+    configDir: "Custom Config",
+    adapter: Object.assign(new FileSystemAdapter(), {
       list: async (path: string) => ({
         files: [...files.keys()].filter(child => parent(child) === path),
         folders: [...folders].filter(child => child && parent(child) === path),
@@ -186,8 +195,8 @@ function mobileApp() {
         files.delete(path);
       },
       remove: async (path: string) => { files.delete(path); },
-    },
-    getName: () => "Mobile Fixture",
+    }),
+    getName: () => "Fixture Vault",
     getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
     on: (event: string, handler: Listener) => listeners.set(event, handler),
     createFolder: async (path: string) => {
@@ -209,7 +218,8 @@ function mobileApp() {
   };
   write(lecture, new TextEncoder().encode(original.replaceAll("\n", "\r\n")).buffer);
   write(lab, new TextEncoder().encode("# Experiments\nCompare 卷积 and 过拟合.\n").buffer);
-  let settingsTab: { display(): void; containerEl: Element };
+  write("Custom Config/Hidden example.md", new TextEncoder().encode("# Excluded config note").buffer);
+  let settingsTab: { display(): void; containerEl: Element; getSettingDefinitions(): { items: { name: string }[] }[] };
   class Plugin {
     readonly app = {
       vault, workspace,
@@ -218,11 +228,16 @@ function mobileApp() {
     async loadData() {
       return {
         mcpEnabled: true,
+        port: desktop ? 0 : defaultPort,
         llm: { baseUrl: "https://example.invalid/v1", model: "fixture", apiKey: "demo-key" },
       };
     }
     registerView(_type: string, callback: () => ItemView) { viewFactory = callback; }
-    addStatusBarItem() { throw new Error("Desktop status bar on mobile"); }
+    addStatusBarItem() {
+      assert.ok(desktop, "Desktop status bar on mobile");
+      return new Element();
+    }
+    registerDomEvent() {}
     registerEvent() {}
     addSettingTab(tab: typeof settingsTab) { settingsTab = tab; }
     addCommand(command: { id: string }) { commands.push(command.id); }
@@ -235,6 +250,7 @@ function mobileApp() {
     setName(text: string) { this.el.createEl("label", { text }); return this; }
     setHeading() { return this; }
     setDesc() { return this; }
+    addToggle() { return this; }
     addText() { return this; }
     addTextArea() { return this; }
   }
@@ -246,12 +262,13 @@ function mobileApp() {
   const requests: string[] = [];
   const obsidian = {
     ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile,
-    Platform: { isDesktopApp: false },
+    Platform: { isDesktopApp: desktop, isWin: false },
     requestUrl: async ({ url, method, body, headers }: { url: string; method: string; body: string; headers: Record<string, string> }) => {
       assert.equal(url, "https://example.invalid/v1/chat/completions");
       assert.equal(method, "POST");
       assert.equal(headers.Authorization, "Bearer demo-key");
-      const source = JSON.parse(JSON.parse(body).messages[1].content);
+      const request = JSON.parse(body) as { messages: { content: string }[] };
+      const source = JSON.parse(request.messages[1].content) as { source: string; text: string };
       assert.ok(source.text.includes("1: "));
       assert.ok(!source.source.includes("\\"));
       requests.push(source.source);
@@ -262,26 +279,32 @@ function mobileApp() {
     },
   };
   const imports: string[] = [];
+  const require = createRequire(import.meta.url);
   const module = { exports: {} as { default: new () => CourseWikiPlugin } };
   const context = {
     module, exports: module.exports, console,
     require: (id: string) => {
       imports.push(id);
-      assert.equal(id, "obsidian", `Mobile bundle attempted to load ${id}`);
-      return obsidian;
+      if (id === "obsidian") return obsidian;
+      assert.ok(desktop && ["node:crypto", "node:http", "node:timers"].includes(id), `Bundle attempted to load ${id}`);
+      const dependency: unknown = require(id);
+      return dependency;
     },
+    Buffer: desktop ? Buffer : undefined,
+    navigator: { clipboard: { writeText: (text: string) => { copies.push(text); return Promise.resolve(); } } },
     window: { setTimeout: setTimer, clearTimeout: clearTimer, crypto: {} },
     AbortController, AbortSignal, TextEncoder, TextDecoder, URL, Headers, atob, btoa, setTimeout, clearTimeout,
   };
   return {
-    context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers,
+    context, module, commands, copies, files, notices, imports, requests, sidebar, note, vault, flushTimers,
     settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
   };
 }
 
-test("bundled plugin loads and runs the mobile workflow without Node modules or globals", async () => {
-  const app = mobileApp();
+void test("bundled plugin loads and runs the mobile workflow without Node modules or globals", async () => {
+  const app = fixtureApp();
   const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  assert.doesNotMatch(bundle, /node:fs|\b(?:__)?require\s*\(\s*["'`]fs(?:\/[^"'`]*)?["'`]\s*\)/);
   runInNewContext(bundle, app.context, { filename: "main.js" });
   const plugin = new app.module.exports.default();
   try {
@@ -290,7 +313,8 @@ test("bundled plugin loads and runs the mobile workflow without Node modules or 
     assert.ok(!app.commands.some(command => /mcp|copy-/.test(command)));
     await plugin.restartServer();
     assert.equal(plugin.mcpUrl, undefined);
-    assert.equal(plugin.wiki.list()[0].notes, 2);
+    assert.deepEqual(Array.from(plugin.wiki.list(), ({ course, notes }) => [course, notes]), [["DEMO101", 2]]);
+    assert.ok(!(await plugin.wiki.scanner.linkablePaths()).includes("Custom Config/Hidden example.md"));
     await plugin.openSidebar();
     app.settings().display();
     const sidebar = app.sidebar.view!.contentEl;
@@ -342,13 +366,50 @@ test("bundled plugin loads and runs the mobile workflow without Node modules or 
     assert.ok(app.files.has("DEMO101/Wiki/Compiled/Week 10 - Vision.md"));
     assert.ok(app.files.has("DEMO101/Wiki/00 - DEMO101 Wiki Index.md"));
     const state = new TextDecoder().decode(app.files.get("DEMO101/Wiki/.wiki_state.json"));
-    assert.ok(Object.keys(JSON.parse(state).pages).every(path => path.startsWith("DEMO101/Wiki/")));
+    const parsedState = JSON.parse(state) as { pages: object };
+    assert.ok(Object.keys(parsedState.pages).every(path => path.startsWith("DEMO101/Wiki/")));
     assert.ok(![...app.files.keys()].some(path => path.includes(".tmp") || path.includes("\\")));
     await plugin.compile("DEMO101");
     assert.deepEqual(app.requests, [lecture, lab]);
     assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
     assert.ok(!app.notices.some(notice => /failed|error/i.test(notice) && !notice.includes("0 failed")));
   } finally {
+    plugin.onunload();
+  }
+});
+
+void test("desktop plugin serves the Vault API index and writes to the clipboard only on Copy clicks", async () => {
+  const app = fixtureApp(true);
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  runInNewContext(bundle, app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    assert.ok(plugin.mcpUrl);
+    assert.ok(!app.commands.some(command => command.startsWith("copy-")));
+    const response = await requestHttp(new URL(plugin.mcpUrl), {
+      method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "wiki_list_courses" } }),
+    });
+    const result = await readHttpJson(response) as { result: { structuredContent: { items: { course: string }[] } } };
+    assert.deepEqual(result.result.structuredContent.items.map(item => item.course), ["DEMO101"]);
+
+    await plugin.openSidebar();
+    const tab = app.settings();
+    const definitions = tab.getSettingDefinitions().flatMap(group => group.items.map(item => item.name));
+    for (const name of ["Loopback port", "Additional excluded directories", "API key"]) assert.ok(definitions.includes(name));
+    tab.display();
+    assert.ok(tab.containerEl.descendants().some(item => item.text === "Loopback port"));
+    assert.deepEqual(app.copies, []);
+    const sidebar = app.sidebar.view!.contentEl;
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "Copy stdio")!.dispatch("click");
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "Copy HTTP")!.dispatch("click");
+    assert.equal(app.copies.length, 2);
+    assert.match(app.copies[0], /"--config-dir",\s*"Custom Config"/);
+    assert.match(app.copies[1], /127\.0\.0\.1/);
+  } finally {
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
     plugin.onunload();
   }
 });

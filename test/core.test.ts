@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { NodeVaultStore } from "../src/node/vault-store.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
-import { LlmCompiler } from "../src/core/llm-compiler.ts";
+import { LlmCompiler, type ChatRequest } from "../src/core/llm-compiler.ts";
+import { readHttpJson, requestHttp } from "../src/node/http-client.ts";
 import { parseMarkdown } from "../src/core/markdown-parser.ts";
 import { hash } from "../src/core/bytes.ts";
 import { classify } from "../src/core/vault-scanner.ts";
 import { fixture, lab, lecture, map, original, revision } from "./fixture.ts";
 
-test("Markdown parser retains heading ranges, aliases, anchors, escaped cells and complete quoted tables", () => {
+void test("Markdown parser retains heading ranges, aliases, anchors, escaped cells and complete quoted tables", () => {
   const parsed = parseMarkdown(original.replaceAll("\n", "\r\n"));
   assert.deepEqual(parsed.metadata, { course: "DEMO101", type: "lecture", tags: ["vision", "深度学习"], aliases: ["Vision Transformer", "ViT"] });
   assert.deepEqual(parsed.headings, [
@@ -38,7 +39,7 @@ test("Markdown parser retains heading ranges, aliases, anchors, escaped cells an
   assert.equal(quoted.links.length, 0);
 });
 
-test("classification, bilingual search, exact text offsets, and versioned evidence", async t => {
+void test("classification, bilingual search, exact text offsets, and versioned evidence", async t => {
   const data = await fixture();
   t.after(data.close);
   const wiki = new CourseWiki(new NodeVaultStore(data.root), ["ignore-*"]);
@@ -86,7 +87,7 @@ test("classification, bilingual search, exact text offsets, and versioned eviden
   await assert.rejects(wiki.reader.read({ path: "../outside.md" }), /Invalid/);
 });
 
-test("only reviewed sources advance state; edits, deletions, link health and explicit map linking", async t => {
+void test("only reviewed sources advance state; edits, deletions, link health and explicit map linking", async t => {
   const data = await fixture();
   t.after(data.close);
   const wiki = new CourseWiki(new NodeVaultStore(data.root));
@@ -131,7 +132,7 @@ test("only reviewed sources advance state; edits, deletions, link health and exp
   assert.deepEqual(wiki.changes("DEMO101").deleted, []);
 });
 
-test("Wiki writes reject traversal and symlinks; hardlinks and concurrent writes preserve source and state", async t => {
+void test("Wiki writes reject traversal and symlinks; hardlinks and concurrent writes preserve source and state", async t => {
   const data = await fixture();
   t.after(data.close);
   const wiki = new CourseWiki(new NodeVaultStore(data.root));
@@ -166,22 +167,25 @@ test("Wiki writes reject traversal and symlinks; hardlinks and concurrent writes
   assert.equal(Object.keys(state.pages).length, 2);
 });
 
-test("fetch-injected compiler records complete source tables, handles retries and compiles only changes", async t => {
+void test("compiler with an injected transport records complete source tables and retries only changes", async t => {
   const data = await fixture();
   t.after(data.close);
   let calls = 0;
   let fail = true;
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
     assert.equal(req.url, "/v1/chat/completions");
     assert.equal(req.headers.authorization, "Bearer test-key");
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = JSON.parse(Buffer.concat(chunks).toString());
-    assert.equal(body.model, "fixture");
-    assert.ok(body.messages[1].content.includes("text"));
-    calls++;
-    res.writeHead(fail ? 429 : 200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ choices: [{ message: { content: "Source-supported concept and original line references." }, finish_reason: "stop" }] }));
+    req.setEncoding("utf8");
+    let text = "";
+    req.on("data", (chunk: string) => { text += chunk; });
+    req.on("end", () => {
+      const body = JSON.parse(text) as { model: string; messages: { content: string }[] };
+      assert.equal(body.model, "fixture");
+      assert.ok(body.messages[1].content.includes("text"));
+      calls++;
+      res.writeHead(fail ? 429 : 200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: "Source-supported concept and original line references." }, finish_reason: "stop" }] }));
+    });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -189,7 +193,17 @@ test("fetch-injected compiler records complete source tables, handles retries an
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const wiki = new CourseWiki(new NodeVaultStore(data.root), ["ignore-*"]);
-  const compiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "test-key", model: "fixture" });
+  const requestChat: ChatRequest = async (url, { method, body, signal, headers }) => {
+    assert.ok(method && typeof body === "string");
+    const response = await requestHttp(new URL(url), {
+      method, body, signal: signal ?? undefined, headers: Object.fromEntries(new Headers(headers)),
+    });
+    const status = response.statusCode ?? 0;
+    const ok = status >= 200 && status < 300;
+    if (!ok) response.resume();
+    return { ok, status, json: () => readHttpJson(response) };
+  };
+  const compiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "test-key", model: "fixture" }, requestChat);
   const first = await compiler.compile("DEMO101");
   assert.equal(first.failed.length, 1);
   assert.equal(first.compiled.length, 0);
@@ -205,7 +219,7 @@ test("fetch-injected compiler records complete source tables, handles retries an
   assert.equal((await compiler.compile("DEMO101")).compiled.length, 0);
   assert.equal(calls, callsAfter);
   await data.write(lecture, original + "New content.");
-  const desktopCompiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", model: "fixture" }, fetch);
+  const desktopCompiler = new LlmCompiler(wiki, { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "test-key", model: "fixture" }, requestChat);
   assert.deepEqual((await desktopCompiler.compile("DEMO101")).compiled, [lecture]);
   await unlink(join(data.root, lecture));
   const deleted = await desktopCompiler.compile("DEMO101");

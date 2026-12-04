@@ -1,19 +1,20 @@
 import obsidianmd from "eslint-plugin-obsidianmd";
 
 export default [
+  { ignores: ["dist/**"] },
   ...obsidianmd.configs.recommended,
   {
     languageOptions: {
       parserOptions: {
-        projectService: { allowDefaultProject: ["manifest.json"] },
+        projectService: { allowDefaultProject: ["eslint.config.mjs", "manifest.json"] },
         extraFileExtensions: [".json"],
       },
     },
   },
   {
-    files: ["src/obsidian/settings.ts"],
-    // Keep compatibility with Obsidian 1.8's imperative settings API.
-    rules: { "obsidianmd/settings-tab/prefer-setting-definitions": "off" },
+    files: ["src/node/**/*.ts", "src/mcp/stdio.ts", "src/mcp/http.ts"],
+    // The standalone CLI runs on Node. The plugin loads the HTTP server only on desktop.
+    rules: { "obsidianmd/no-nodejs-modules": "off" },
   },
   {
     files: ["src/obsidian/vault-store.ts"],

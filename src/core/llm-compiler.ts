@@ -1,4 +1,4 @@
-import { checkAbort } from "./abort.ts";
+import { abortAfter, checkAbort } from "./abort.ts";
 import { basename } from "./vault-path.ts";
 import type { CourseWiki } from "./course-wiki.ts";
 import { indexTitle, isSource, removedSourceMarker, type Note } from "./vault-scanner.ts";
@@ -9,7 +9,11 @@ export interface LlmSettings {
   model: string;
 }
 
-export type ChatRequest = (url: string, init: RequestInit) => Promise<Pick<Response, "ok" | "status" | "json">>;
+export type ChatRequest = (url: string, init: RequestInit) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+}>;
 
 const startMarker = "<!-- course-wiki:start -->";
 const endMarker = "<!-- course-wiki:end -->";
@@ -70,7 +74,7 @@ export class LlmCompiler {
   private readonly settings: LlmSettings;
   private readonly request: ChatRequest;
 
-  constructor(wiki: CourseWiki, settings: LlmSettings, request: ChatRequest = fetch) {
+  constructor(wiki: CourseWiki, settings: LlmSettings, request: ChatRequest) {
     this.wiki = wiki;
     this.settings = settings;
     this.request = request;
@@ -167,7 +171,7 @@ export class LlmCompiler {
 
   private async summarize(url: string, note: Note, text: string, signal?: AbortSignal) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 60_000);
+    const cancelTimeout = abortAfter(controller, 60_000);
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
     let response: Awaited<ReturnType<ChatRequest>>;
@@ -187,7 +191,7 @@ export class LlmCompiler {
       checkAbort(signal);
       throw new ProviderError("Could not connect to the configured LLM endpoint");
     } finally {
-      clearTimeout(timer);
+      cancelTimeout();
       signal?.removeEventListener("abort", abort);
     }
     if (!response.ok) throw new ProviderError(`LLM returned HTTP ${response.status}`);

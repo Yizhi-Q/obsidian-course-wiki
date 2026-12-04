@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { safeParts, vaultPath, windowsSegment } from "../core/vault-path.ts";
+import { hasControlCharacters, safeParts, vaultPath, windowsSegment } from "../core/vault-path.ts";
 import type { VaultEntry, VaultStore } from "../core/vault-store.ts";
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
@@ -68,7 +68,7 @@ export class NodeVaultStore implements VaultStore {
       throw error;
     });
     return entries.flatMap((entry): VaultEntry[] => {
-      if (/[\\:\x00-\x1f]/.test(entry.name) || (windows && !windowsSegment(entry.name))) return [];
+      if (/[\\:]/.test(entry.name) || hasControlCharacters(entry.name) || (windows && !windowsSegment(entry.name))) return [];
       if (entry.isDirectory()) return [{ name: entry.name, kind: "directory" }];
       if (entry.isFile()) return [{ name: entry.name, kind: "file" }];
       return [];
@@ -173,6 +173,3 @@ export class NodeVaultStore implements VaultStore {
     if (checked) await unlink(checked.file);
   }
 }
-
-// Both sides of bridge discovery hash the same canonical native root.
-export const bridgeRoot = (root: string) => windows ? root.toLowerCase() : root;

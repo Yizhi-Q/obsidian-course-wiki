@@ -2,9 +2,16 @@ export const vaultPath = (path: string) => path.replaceAll("\\", "/");
 export const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export const dirname = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
+export function hasControlCharacters(text: string) {
+  for (let index = 0; index < text.length; index++) {
+    if (text.charCodeAt(index) <= 0x1f) return true;
+  }
+  return false;
+}
+
 export function safeParts(path: string) {
   const parts = vaultPath(path).split("/");
-  if (/[:\x00-\x1f]/.test(path) || parts.some(part => !part || part === "." || part === "..")) {
+  if (path.includes(":") || hasControlCharacters(path) || parts.some(part => !part || part === "." || part === "..")) {
     throw new Error("Invalid vault-relative path");
   }
   return parts;

@@ -30,7 +30,8 @@ export function decodeEvidence(id: string): EvidenceReference {
   try {
     const value: unknown = JSON.parse(fromBase64url(id));
     if (!Array.isArray(value) || value.length !== 5) throw new Error();
-    const [path, content_hash, line_start, line_end, table_index] = value;
+    const fields: unknown[] = value;
+    const [path, content_hash, line_start, line_end, table_index] = fields;
     if (typeof path !== "string" || typeof content_hash !== "string" || !/^[a-f0-9]{64}$/.test(content_hash) ||
       !positive(line_start) || !positive(line_end) || line_end < line_start || (table_index !== null && !positive(table_index))) throw new Error();
     return { path: relativePath(path), content_hash, line_start, line_end, table_index: table_index ?? undefined };

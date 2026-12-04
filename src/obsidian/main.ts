@@ -4,11 +4,9 @@ import { compilerReady, LlmCompiler } from "../core/llm-compiler.ts";
 import type { SearchHit } from "../core/search-engine.ts";
 import { hash } from "../core/bytes.ts";
 import { vaultPath } from "../core/vault-path.ts";
-import type { VaultStore } from "../core/vault-store.ts";
 import type { HttpMcp } from "../mcp/http.ts";
-import type { NodeVaultStore } from "../node/vault-store.ts";
 import { errorMessage, Protocol } from "../mcp/protocol.ts";
-import { mcpConfig } from "../mcp/config.ts";
+import { bridgeRoot, mcpConfig } from "../mcp/config.ts";
 import { defaults, WikiSettingTab, type WikiSettings } from "./settings.ts";
 import { requestChat } from "./chat-request.ts";
 import { ObsidianVaultStore } from "./vault-store.ts";
@@ -17,9 +15,7 @@ import { Sidebar, sidebarType } from "./sidebar-view.ts";
 export default class CourseWikiPlugin extends Plugin {
   declare settings: WikiSettings;
   private root?: string;
-  private store!: VaultStore;
-  private desktopStore?: NodeVaultStore;
-  private desktopRootKey?: (root: string) => string;
+  private store!: ObsidianVaultStore;
   wiki!: CourseWiki;
   compiling = new Map<string, AbortController>();
   mcpError = "";
@@ -30,7 +26,7 @@ export default class CourseWikiPlugin extends Plugin {
   private settingsQueue = Promise.resolve();
   private disposed = false;
 
-  get desktopMcp() { return this.desktopStore !== undefined; }
+  get desktopMcp() { return this.root !== undefined; }
 
   get mcpUrl() { return this.server?.url; }
 
@@ -41,13 +37,9 @@ export default class CourseWikiPlugin extends Plugin {
     if (this.disposed) return;
     this.settings = { ...defaults, ...data, llm: { ...defaults.llm, ...data?.llm } };
     if (Platform.isDesktopApp && adapter instanceof FileSystemAdapter) {
-      const { NodeVaultStore, bridgeRoot } = await import("../node/vault-store.ts");
-      if (this.disposed) return;
       this.root = adapter.getBasePath();
-      this.desktopStore = new NodeVaultStore(this.root, vault.getName());
-      this.desktopRootKey = bridgeRoot;
     }
-    this.store = this.desktopStore ?? new ObsidianVaultStore(vault);
+    this.store = new ObsidianVaultStore(vault);
     this.wiki = this.createWiki();
     if (this.desktopMcp) {
       const status = this.addStatusBarItem();
@@ -81,9 +73,6 @@ export default class CourseWikiPlugin extends Plugin {
     this.addCommand({ id: "rebuild-index", name: "Rebuild index", callback: () => { void this.rebuild(); } });
     if (this.desktopMcp) {
       this.addCommand({ id: "toggle-mcp", name: "Start or stop MCP server", callback: () => { void this.toggleServer(); } });
-      for (const kind of ["stdio", "http"] as const) {
-        this.addCommand({ id: `copy-${kind}-config`, name: `Copy MCP ${kind === "http" ? "HTTP" : "stdio"} configuration`, callback: () => { void this.copyConfig(kind); } });
-      }
     }
     this.addCommand({ id: "verify-current-course", name: "Check wiki for current course", checkCallback: checking => {
       const course = this.activeCourse();
@@ -128,7 +117,7 @@ export default class CourseWikiPlugin extends Plugin {
           };
         }));
       },
-    });
+    }, this.app.vault.configDir);
   }
 
   private activeCourse() {
@@ -158,8 +147,8 @@ export default class CourseWikiPlugin extends Plugin {
   }
 
   private async updateServer() {
-    const store = this.desktopStore;
-    if (!Platform.isDesktopApp || !store || !this.desktopRootKey || this.disposed) return;
+    const root = this.root;
+    if (!Platform.isDesktopApp || !root || this.disposed) return;
     const predecessor = this.server;
     this.mcpError = "";
     try {
@@ -168,9 +157,9 @@ export default class CourseWikiPlugin extends Plugin {
       this.server = undefined;
       if (this.settings.mcpEnabled) {
         const { HttpMcp } = await import("../mcp/http.ts");
-        const rootKey = this.desktopRootKey(await store.canonicalRoot());
         if (this.disposed) return;
-        const successor = new HttpMcp(new Protocol(this.wiki, () => this.settings.allowMcpWrite), hash(rootKey));
+        const vaultHash = hash(bridgeRoot(root, Platform.isWin));
+        const successor = new HttpMcp(new Protocol(this.wiki, () => this.settings.allowMcpWrite), vaultHash);
         this.server = successor;
         await successor.start(this.settings.port, this.settings.token);
         if (this.disposed) await successor.stop();
@@ -223,7 +212,7 @@ export default class CourseWikiPlugin extends Plugin {
   async copyConfig(kind: "stdio" | "http", format: "json" | "codex" = "json") {
     if (!this.root) return;
     try {
-      await navigator.clipboard.writeText(mcpConfig(this.settings, this.root, kind, format));
+      await navigator.clipboard.writeText(mcpConfig(this.settings, this.root, kind, format, this.app.vault.configDir));
       new Notice("Course Wiki MCP configuration copied");
     } catch (error) { new Notice(`Could not copy configuration: ${errorMessage(error)}`); }
   }

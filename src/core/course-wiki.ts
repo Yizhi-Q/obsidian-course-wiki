@@ -18,9 +18,9 @@ export class CourseWiki {
 
   private readonly native?: NativeLinks;
 
-  constructor(store: VaultStore, exclusions: string[] = [], native?: NativeLinks) {
+  constructor(store: VaultStore, exclusions: string[] = [], native?: NativeLinks, configDir?: string) {
     this.native = native;
-    this.scanner = new VaultScanner(store, exclusions);
+    this.scanner = new VaultScanner(store, exclusions, configDir);
     this.engine = new SearchEngine(store.name);
     this.reader = new EvidenceReader(this.scanner, path => this.notes.get(path), path => this.stale.has(path));
     this.writer = new WikiManager(this.scanner);

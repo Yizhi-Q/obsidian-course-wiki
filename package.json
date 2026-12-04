@@ -1,6 +1,6 @@
 {
   "name": "obsidian-course-wiki",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Yizhi-Q",
@@ -18,7 +18,7 @@
     "test": "npm run build && tsx --test test/core.test.ts test/mcp.test.ts test/platforms.test.ts",
     "acceptance:vault": "tsx scripts/acceptance.ts",
     "deploy:vault": "npm run build && tsx scripts/deploy.ts",
-    "lint": "eslint --max-warnings 0 src/obsidian manifest.json"
+    "lint": "eslint --max-warnings 0 ."
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0",

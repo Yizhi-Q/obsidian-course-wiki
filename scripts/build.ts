@@ -14,6 +14,7 @@ const license = (await Promise.all([
   readFile(join(dirname(require.resolve("@noble/hashes/sha2")), "LICENSE"), "utf8"),
 ])).map(contents => contents.trim()).join("\n\n");
 const licenseBanner = `/*!\n${license}\n*/`;
+const pluginImports = new Set(["obsidian", "node:crypto", "node:http", "node:timers"]);
 await mkdir(dist, { recursive: true });
 const entries = [
   { source: "obsidian/main.ts", output: "main.js", format: "cjs", platform: "browser", target: "es2020", external: ["obsidian", "node:*"] },
@@ -38,7 +39,8 @@ await Promise.all([
     });
     for (const output of Object.values(result.metafile.outputs)) {
       for (const reference of output.imports) {
-        if (reference.external && !(isBuiltin(reference.path) || entry.format === "cjs" && reference.path === "obsidian")) {
+        const allowed = entry.format === "cjs" ? pluginImports.has(reference.path) : isBuiltin(reference.path);
+        if (reference.external && !allowed) {
           throw new Error(`Unexpected runtime dependency: ${reference.path}`);
         }
       }
