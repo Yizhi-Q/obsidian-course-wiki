@@ -1,0 +1,141 @@
+import { ItemView, type WorkspaceLeaf } from "obsidian";
+import type CourseWikiPlugin from "./main.ts";
+import { compilerReady } from "../core/llm-compiler.ts";
+import type { CourseWiki } from "../core/course-wiki.ts";
+import { errorMessage } from "../mcp/protocol.ts";
+
+export const sidebarType = "course-wiki-sidebar";
+type Report = Awaited<ReturnType<CourseWiki["verify"]>>;
+
+export class Sidebar extends ItemView {
+  private status!: HTMLElement;
+  private courses!: HTMLElement;
+  private report!: HTMLElement;
+  private searchInput!: HTMLInputElement;
+  private results!: HTMLElement;
+  private toggle!: HTMLButtonElement;
+  private restart!: HTMLButtonElement;
+  private format!: HTMLSelectElement;
+  private healthGeneration = 0;
+  private searchTimer?: number;
+  private events?: AbortController;
+
+  constructor(leaf: WorkspaceLeaf, private readonly owner: CourseWikiPlugin) { super(leaf); }
+  getViewType() { return sidebarType; }
+  getDisplayText() { return "Course Wiki"; }
+  getIcon() { return "library"; }
+
+  async onOpen() {
+    const root = this.contentEl;
+    this.events = new AbortController();
+    root.empty();
+    root.addClass("course-wiki");
+    const server = root.createDiv({ cls: "course-wiki-panel" });
+    this.status = server.createDiv({ attr: { role: "status" } });
+    const actions = server.createDiv({ cls: "course-wiki-actions" });
+    this.toggle = this.button(actions, "Start MCP", () => this.owner.toggleServer());
+    this.restart = this.button(actions, "Restart", () => this.owner.restartServer());
+    const copy = server.createDiv({ cls: "course-wiki-actions" });
+    this.format = copy.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
+    this.format.createEl("option", { value: "json", text: "T3 / Claude JSON" });
+    this.format.createEl("option", { value: "codex", text: "Codex TOML" });
+    this.button(copy, "Copy stdio", () => this.owner.copyConfig("stdio", this.copyFormat()));
+    this.button(copy, "Copy HTTP", () => this.owner.copyConfig("http", this.copyFormat()));
+    const search = root.createDiv({ cls: "course-wiki-panel" });
+    this.searchInput = search.createEl("input", { type: "search", placeholder: "Search course notes…", attr: { "aria-label": "Search course notes" } });
+    this.results = search.createDiv({ cls: "course-wiki-results", attr: { "aria-live": "polite" } });
+    this.searchInput.addEventListener("input", () => {
+      this.results.empty();
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = window.setTimeout(() => this.search(), 120);
+    }, { signal: this.events.signal });
+    root.createEl("h3", { text: "Course health" });
+    this.courses = root.createDiv({ cls: "course-wiki-courses" });
+    this.report = root.createDiv({ cls: "course-wiki-report", attr: { "aria-live": "polite" } });
+    await this.refreshHealth();
+  }
+
+  async onClose() {
+    this.healthGeneration++;
+    window.clearTimeout(this.searchTimer);
+    this.events?.abort();
+    this.contentEl.empty();
+  }
+
+  private button(parent: HTMLElement, text: string, action: () => Promise<unknown>) {
+    const button = parent.createEl("button", { text, type: "button" });
+    button.addEventListener("click", () => { void action().catch(error => { this.status.setText(errorMessage(error)); }); });
+    return button;
+  }
+
+  private copyFormat() { return this.format.value === "codex" ? "codex" : "json"; }
+
+  private search() {
+    const query = this.searchInput.value.trim();
+    this.results.empty();
+    if (!query) return;
+    try {
+      const hits = this.owner.wiki.search({ query, limit: 12 });
+      if (!hits.length) this.results.createEl("p", { text: "No matches" });
+      for (const hit of hits) {
+        const link = this.button(this.results, hit.path.split("/").at(-1)!, () => this.owner.jump(hit));
+        link.addClass("course-wiki-hit");
+        link.createSpan({ text: `${hit.course} · ${hit.role} · line ${hit.line_start}${hit.freshness === "stale" ? " · stale" : ""}` });
+        link.createSpan({ text: hit.excerpt.replace(/\s+/g, " ") });
+      }
+    } catch (error) { this.results.createEl("p", { text: errorMessage(error) }); }
+  }
+
+  async refreshHealth() {
+    if (!this.events || this.events.signal.aborted) return;
+    const generation = ++this.healthGeneration;
+    const url = this.owner.mcpUrl;
+    this.status.setText(this.owner.mcpError || url || "MCP stopped");
+    this.toggle.setText(url ? "Stop MCP" : "Start MCP");
+    this.restart.disabled = !url;
+    const wiki = this.owner.wiki;
+    try {
+      const health = await Promise.all(wiki.list().map(item => wiki.verify(item.course)));
+      if (generation !== this.healthGeneration) return;
+      this.courses.empty();
+      if (!health.length) this.courses.createEl("p", { text: "No courses indexed" });
+      for (const item of health) {
+        const card = this.courses.createDiv({ cls: "course-wiki-panel" });
+        card.createEl("h4", { text: item.course });
+        card.createDiv({ text: `${item.notes} notes · ${item.concept_pages} concepts` });
+        card.createDiv({ text: `${item.uncovered_sources.length} uncovered · ${item.stale_pages.length} stale · ${item.broken_links.length} broken links` });
+        const actions = card.createDiv({ cls: "course-wiki-actions" });
+        this.button(actions, "Check wiki", () => this.owner.verify(item.course));
+        const compiling = this.owner.compiling.has(item.course);
+        const compile = this.button(actions, compiling ? "Compiling…" : "Compile changes", () => this.owner.compile(item.course));
+        compile.disabled = compiling || !compilerReady(this.owner.settings.llm);
+        if (!compiling && compile.disabled) compile.title = "Configure the LLM in Course Wiki settings";
+      }
+      this.search();
+    } catch (error) {
+      if (generation === this.healthGeneration) {
+        this.courses.empty();
+        this.courses.createEl("p", { text: errorMessage(error) });
+      }
+    }
+  }
+
+  showReport(report: Report) {
+    this.report.empty();
+    this.report.createEl("h3", { text: report.course });
+    if (report.state_error) this.report.createEl("p", { text: report.state_error });
+    if (!report.index_path) this.report.createEl("p", { text: "Wiki Index is missing" });
+    const sections: [string, string[]][] = [
+      ["Broken links", report.broken_links.map(link => `${link.source}:${link.line} · ${link.target}`)],
+      ["Orphan concepts", report.orphan_pages], ["Stale pages", report.stale_pages], ["Uncovered sources", report.uncovered_sources],
+    ];
+    for (const [title, paths] of sections) {
+      const details = this.report.createEl("details");
+      details.createEl("summary", { text: `${title} (${paths.length})` });
+      if (paths.length) {
+        const list = details.createEl("ul");
+        for (const path of paths) list.createEl("li", { text: path });
+      }
+    }
+  }
+}

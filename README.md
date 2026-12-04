@@ -1,0 +1,92 @@
+# Course Wiki
+
+Course Wiki indexes course notes in Obsidian. Use the desktop sidebar to search lectures, labs, revision notes, and wiki pages, then jump to the matching lines in the original Markdown. The same local index is available to assistants through the Model Context Protocol (MCP). Clients can read source evidence with line numbers and retrieve complete Markdown tables.
+
+Put each course's Markdown in its own top-level folder, such as `DEMO101/`. Each course can have a `Wiki/` subfolder for concept pages and coverage reports. The index uses paths, headings, and frontmatter to classify notes, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search, review course health, and copy MCP configuration.
+
+## Privacy and network access
+
+- Course Wiki has zero telemetry and zero cloud sync. Indexing, search, evidence reads, and health checks run locally.
+- The built-in Streamable HTTP MCP server binds only to the loopback address `127.0.0.1`. It is enabled by default and can be disabled in Course Wiki settings. Configure a bearer token to restrict access by local clients. MCP access is read-only by default.
+- Bring-your-own-key (BYOK) compilation is disabled by default. Enter an OpenAI-compatible API base URL, API key, and model in Course Wiki settings, then explicitly run **Compile changes** or **Course Wiki: Compile wiki for current course**. Only this action sends the Markdown and vault-relative paths of the source notes being compiled, plus their note roles and the compilation prompt, to the provider you configured. The key is stored in the plugin's local settings.
+- An MCP client can receive note content through the local connection. Its own model provider and privacy settings govern how it uses that content. If you enable **Allow MCP writes**, the write tool can update Markdown and dependency state within an indexed course's `Wiki/` folder.
+
+## Install
+
+Requires Obsidian Desktop 1.8.0 or newer. The built-in HTTP server runs with the plugin.
+
+### BRAT
+
+Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from Obsidian's Community plugins. In BRAT, add `Yizhi-Q/obsidian-course-wiki` as a beta plugin, select release `0.1.0`, and enable **Course Wiki**. Access to the repository is required while it is private.
+
+### Manual installation
+
+Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases). Place them in the `plugins/course-wiki/` folder inside your vault's Obsidian configuration folder (`.obsidian` by default). Reload Obsidian and enable **Course Wiki** under **Settings → Community plugins**.
+
+### Build from source
+
+Use Node.js 20 or newer and npm. In the repository, run:
+
+```sh
+npm ci
+npm run build
+npm run deploy:vault -- --vault "/path/to/Vault"
+```
+
+The build places all release files in `dist/`. The deployment script also accepts `OBSIDIAN_VAULT` and uses the default `.obsidian` configuration folder. For a custom configuration folder, copy the three plugin files there manually. Reload Obsidian after updating an existing installation.
+
+## Connect an MCP client
+
+### Streamable HTTP
+
+With Obsidian and Course Wiki running, use `http://127.0.0.1:37215/mcp` from a client on the same machine. The sidebar shows the active endpoint and offers **Copy HTTP**. If you set a bearer token, configure the client's `Authorization: Bearer <token>` header or its equivalent token setting.
+
+| Client | Configuration |
+| --- | --- |
+| T3 Code | Add a server called `course-wiki` to the local environment's MCP servers with the URL above, then start a new agent session. See the [T3 Code MCP guide](https://t3code.atomgit.com/en/user/tools.html). |
+| Claude Code | Run `claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp`, then check `/mcp`. See the [Claude Code MCP guide](https://code.claude.com/docs/en/mcp). |
+| Codex | Run `codex mcp add course-wiki --url http://127.0.0.1:37215/mcp`. For a token, use `--bearer-token-env-var COURSE_WIKI_TOKEN` and set that environment variable. |
+| Claude Desktop | Use the local stdio configuration below to reach this loopback server. |
+
+### Local stdio bridge and headless mode
+
+Download the standalone `course-wiki-mcp.mjs` from [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases) or build `dist/course-wiki-mcp.mjs` from source. Save it at a stable path and run it with Node.js 20 or newer. Set **Stdio entry** in Course Wiki settings to that absolute path before using **Copy stdio**.
+
+The entry checks for a running Obsidian MCP endpoint serving the same vault when it starts. If found, it bridges requests to Obsidian. Otherwise it indexes the vault directly in headless mode. Pass `--standalone` to always run headless. Headless mode is read-only unless explicitly started with `--allow-write`. If the Obsidian endpoint requires a token, supply it through the stdio client's `COURSE_WIKI_TOKEN` environment variable.
+
+For **T3 Code**, use the following `command` and `args` in the local environment's MCP configuration. For **Claude Desktop**, merge the entry into `claude_desktop_config.json` via **Settings → Developer → Edit Config**, then fully restart Claude Desktop. Use an absolute path to the Node.js executable if the desktop app's `PATH` cannot find `node`.
+
+```json
+{
+  "mcpServers": {
+    "course-wiki": {
+      "command": "node",
+      "args": ["/path/to/course-wiki-mcp.mjs", "--vault", "/path/to/Vault"]
+    }
+  }
+}
+```
+
+For **Claude Code** or **Codex**, choose the corresponding command:
+
+```sh
+claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
+codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
+```
+
+The MCP server exposes eight tools for listing courses, searching, reading evidence and tables, finding related notes, scanning changes, writing wiki pages, and running health checks. The included [course-wiki skill](skill/course-wiki/SKILL.md) provides an evidence-first workflow for compatible clients.
+
+## Development
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run acceptance:vault -- --deployment-check
+```
+
+Acceptance creates a temporary sample vault, exercises the bundled stdio server, verifies complete source-table retrieval, and checks for unintended file changes. To check indexing and MCP against your own vault in read-only mode, run `npm run acceptance:vault -- --vault "/path/to/Vault"` after building.
+
+## License and credits
+
+Course Wiki is licensed under [Apache License 2.0](LICENSE). It is an independent TypeScript implementation inspired by the Apache-2.0 project [jonex-wiki](https://github.com/yuezhiai/jonex-wiki). See [NOTICE](NOTICE) for attribution.

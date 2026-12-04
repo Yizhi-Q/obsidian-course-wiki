@@ -1,0 +1,10 @@
+.course-wiki-status { cursor: pointer; }
+.course-wiki { padding: 12px; overflow: auto; }
+.course-wiki-panel { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); margin-bottom: 8px; padding: 10px; }
+.course-wiki-panel h4 { margin: 0 0 5px; }
+.course-wiki-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.course-wiki input[type="search"] { width: 100%; }
+.course-wiki-results { display: grid; gap: 6px; margin-top: 6px; }
+.course-wiki-hit { align-items: flex-start; display: flex; flex-direction: column; gap: 3px; height: auto; overflow-wrap: anywhere; padding: 8px; text-align: left; white-space: normal; width: 100%; }
+.course-wiki-hit span { color: var(--text-muted); display: block; font-size: var(--font-ui-smaller); font-weight: normal; }
+.course-wiki-report { overflow-wrap: anywhere; }

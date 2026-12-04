@@ -1,0 +1,47 @@
+import { createRequire, isBuiltin } from "node:module";
+import { cp, mkdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const dist = new URL("../dist/", import.meta.url);
+const project = fileURLToPath(new URL("../", import.meta.url));
+const require = createRequire(import.meta.url);
+const license = (await Promise.all([
+  readFile(new URL("../NOTICE", import.meta.url), "utf8"),
+  readFile(new URL("../LICENSE", import.meta.url), "utf8"),
+  readFile(join(dirname(require.resolve("yaml/package.json")), "LICENSE"), "utf8"),
+])).map(contents => contents.trim()).join("\n\n");
+const licenseBanner = `/*!\n${license}\n*/`;
+await mkdir(dist, { recursive: true });
+const entries = [
+  { source: "obsidian/main.ts", output: "main.js", format: "cjs", target: "node20", external: ["obsidian"] },
+  { source: "mcp/stdio.ts", output: "course-wiki-mcp.mjs", format: "esm", target: "node20", external: [] },
+] as const;
+
+await Promise.all([
+  ...entries.map(async entry => {
+    const result = await build({
+      absWorkingDir: project,
+      entryPoints: [fileURLToPath(new URL(`../src/${entry.source}`, import.meta.url))],
+      outfile: fileURLToPath(new URL(entry.output, dist)),
+      platform: "node",
+      target: entry.target,
+      format: entry.format,
+      bundle: true,
+      banner: { js: entry.format === "esm"
+        ? `${licenseBanner}\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);`
+        : licenseBanner },
+      external: [...entry.external],
+      metafile: true,
+    });
+    for (const output of Object.values(result.metafile.outputs)) {
+      for (const reference of output.imports) {
+        if (reference.external && !(isBuiltin(reference.path) || [...entry.external].includes(reference.path as "obsidian"))) {
+          throw new Error(`Unexpected runtime dependency: ${reference.path}`);
+        }
+      }
+    }
+  }),
+  ...["manifest.json", "styles.css"].map(file => cp(new URL(`../${file}`, import.meta.url), new URL(file, dist))),
+]);

@@ -1,0 +1,33 @@
+{
+  "name": "obsidian-course-wiki",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Yizhi-Q",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yizhi-Q/obsidian-course-wiki.git"
+  },
+  "homepage": "https://github.com/Yizhi-Q/obsidian-course-wiki#readme",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsx scripts/build.ts",
+    "test": "npm run build && tsx --test test/*.test.ts",
+    "acceptance:vault": "tsx scripts/acceptance.ts",
+    "deploy:vault": "npm run build && tsx scripts/deploy.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^20.19.43",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
