@@ -1,0 +1,107 @@
+# Course Wiki
+
+[English](README.md) | 简体中文
+
+Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过侧边栏检索讲义、实验、复习笔记和课程 Wiki 页面，并直接跳转到原始 Markdown 的对应行号；同一套本地索引也会通过 Model Context Protocol（MCP）开放给外部大模型助手，让客户端能够按精确行号回读原文证据，并获取完整的 Markdown 表格。
+
+每门课程的 Markdown 笔记放在各自的顶层目录下即可（例如 `DEMO101/`），课程下可以有 `Wiki/` 子目录用于存放概念页和覆盖情况报告（`Coverage.md`）。索引器会根据路径、标题层级和 frontmatter 自动分类笔记角色，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供一键复制 MCP 配置。
+
+## 平台支持
+
+| 平台 | 搜索、表格、原文跳转与健康检查 | 可选 BYOK 增量编译 | 本地 MCP |
+| --- | --- | --- | --- |
+| macOS、Windows、Linux | 支持 | 支持 | 本机回环 HTTP 与 Node.js stdio |
+| iPadOS、iOS、Android | 支持 | 支持 | 仅桌面端 |
+
+## 隐私与网络说明
+
+- Course Wiki **零遥测、零云端同步**。索引、搜索、证据读取与健康检查全部在本地完成。
+- 仅当你主动点击侧边栏的 **Copy HTTP** 或 **Copy stdio** 按钮时，插件才会将对应的 MCP 配置写入剪贴板；Course Wiki 从不读取剪贴板内容。
+- 桌面端内置的 Streamable HTTP MCP 服务仅绑定本机回环地址 `127.0.0.1`。默认开启，可在插件设置中关闭；也可设置 Bearer Token 限制本机客户端访问。MCP 默认只读。
+- 自带密钥（BYOK）编译功能**默认关闭**。仅当你在 Course Wiki 设置中填写 OpenAI 兼容的 API Base URL、API Key 和模型，并手动触发 **Compile changes** 或 **Course Wiki: Compile wiki for current course** 时，插件才会将待编译源笔记的 Markdown 正文、Vault 相对路径、笔记角色与编译提示词发送至你配置的服务商。API Key 仅保存在本机插件设置中。插件在所有平台上均通过 [Obsidian 原生 `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) 发起请求，自动绕过浏览器 CORS 限制。请填写最终的 HTTPS API Base URL（HTTP 仅允许用于本机回环地址）。
+- 接入本地 MCP 的客户端可通过本地连接读取笔记片段，后续如何处理这些内容由该客户端自身的模型服务商与隐私设置决定。若你开启 **Allow MCP writes**，写入工具仅可在已索引课程的 `Wiki/` 子目录内更新 Markdown 和依赖状态，不会修改课程原文或 Course Map。
+
+## 安装方式
+
+需要 Obsidian 1.8.0 或更高版本。
+
+### 通过 BRAT 安装
+
+在 Obsidian 社区插件中安装 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，添加 `Yizhi-Q/obsidian-course-wiki` 为测试插件，选择版本 `0.2.1` 并启用 **Course Wiki**。
+
+### 手动安装
+
+从 [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases) 下载 `main.js`、`manifest.json` 和 `styles.css`，放到 Vault 的 Obsidian 配置目录（默认为 `.obsidian`）下的 `plugins/course-wiki/` 中。重载 Obsidian 后，在 **Settings → Community plugins** 中启用 **Course Wiki**。
+
+### 从源码构建
+
+需要 Node.js 20+ 和 npm。在仓库根目录运行：
+
+```sh
+npm ci
+npm run build
+npm run deploy:vault -- --vault "/path/to/Vault"
+```
+
+构建产物输出到 `dist/`。部署脚本也支持通过环境变量 `OBSIDIAN_VAULT` 指定 Vault，默认写入 `.obsidian` 配置目录；如果你修改了 Obsidian 配置目录名，请手动复制三个插件文件到对应位置。更新已有安装后请重载 Obsidian。
+
+## 接入 MCP 客户端
+
+MCP 连接需在桌面端使用。
+
+### Streamable HTTP（推荐，零额外安装）
+
+保持 Obsidian 和 Course Wiki 插件运行后，本机客户端可直接连接内置端点 `http://127.0.0.1:37215/mcp`，无需安装 Node.js 或单独的桥接脚本。侧边栏会显示当前生效的地址并提供 **Copy HTTP** 按钮。若配置了 Bearer Token，请在客户端添加 `Authorization: Bearer <token>` 请求头或对应的 Token 配置。
+
+| 客户端 | 配置方式 |
+| --- | --- |
+| T3 Code | 在本机环境的 MCP Servers 中添加名为 `course-wiki`、URL 为上述地址的服务，然后新开 Agent 会话。详见 [T3 Code MCP 文档](https://t3code.atomgit.com/en/user/tools.html)。 |
+| Claude Code | 运行 `claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp`，再用 `/mcp` 检查连接。详见 [Claude Code MCP 文档](https://code.claude.com/docs/en/mcp)。 |
+| Codex | 运行 `codex mcp add course-wiki --url http://127.0.0.1:37215/mcp`。如设置了 Token，附加 `--bearer-token-env-var COURSE_WIKI_TOKEN` 并配置对应环境变量。 |
+| Claude Desktop | 使用下方本地 stdio 配置桥接到本机 HTTP 服务。 |
+
+### 本地 stdio 桥接与无头模式
+
+如需使用 `stdio` 桥接或在 Obsidian 关闭时直接无头运行，请从源码目录执行 `npm ci && npm run build` 生成 `dist/course-wiki-mcp.mjs`，将其放在固定路径并使用 Node.js 20+ 运行。在点击侧边栏的 **Copy stdio** 之前，可先在 Course Wiki 设置的 **Stdio entry** 中填入该绝对路径。
+
+该入口启动时会自动检测同 Vault 的 Obsidian HTTP MCP 是否正在运行：若在运行则自动桥接请求到 Obsidian；若未运行则无缝切换为无头模式直接索引 Vault。若你的 Vault 使用了自定义配置目录，可传入 `--config-dir <Vault 内相对目录>`（CLI 默认为 `.obsidian`，而 **Copy stdio** 会自动填入 Obsidian 当前配置目录）。传入 `--standalone` 可强制始终无头运行。无头模式默认只读，如需写入课程 `Wiki/` 请显式传入 `--allow-write`。若 Obsidian 端点配置了 Token，请在 stdio 客户端环境变量中设置 `COURSE_WIKI_TOKEN`。
+
+**T3 Code** 可在本地环境的 MCP 配置中使用以下 `command` 和 `args`；**Claude Desktop** 可通过 **Settings → Developer → Edit Config** 将其合并进 `claude_desktop_config.json` 并完全重启。如果桌面应用的 `PATH` 找不到 `node`，请填写 Node.js 可执行文件的绝对路径：
+
+```json
+{
+  "mcpServers": {
+    "course-wiki": {
+      "command": "node",
+      "args": ["/path/to/course-wiki-mcp.mjs", "--vault", "/path/to/Vault"]
+    }
+  }
+}
+```
+
+Windows 用户可将 **Stdio entry** 设为类似 `C:\Tools\course-wiki-mcp.mjs` 的路径；若 `node` 已在客户端的 `PATH` 中则直接填 `node`，否则在 **Node executable** 中填入 `node.exe` 的完整路径。**Copy stdio** 会自动处理 Windows 路径转义和带空格的路径参数。
+
+**Claude Code** 或 **Codex** 可直接运行对应命令：
+
+```sh
+claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
+codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
+```
+
+MCP 服务共提供 8 个工具：列出课程、检索笔记、读取原文证据与完整表格、查询关联双链、扫描增量变更、写入课程 Wiki 页面以及运行健康检查。仓库附带的 [course-wiki skill](skill/course-wiki/SKILL.md) 为兼容 Skill 的客户端提供了一套“证据优先”的编译与查询工作流。
+
+## 开发与测试
+
+```sh
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run acceptance:vault -- --deployment-check
+```
+
+CI 在 Ubuntu 和 Windows 上分别覆盖 Node.js 20 与 24。测试集涵盖 CRLF 行尾证据定位、Windows 路径规范化，以及在无 Node API 的模拟移动端环境中运行构建后的插件。验收脚本会创建临时示例 Vault，验证打包后的 stdio 服务、完整源表格回读，并核对无意外文件改动。如需针对你自己的 Vault 做只读验收，构建后运行 `npm run acceptance:vault -- --vault "/path/to/Vault"`。
+
+## 开源许可与致谢
+
+Course Wiki 采用 [Apache License 2.0](LICENSE) 开源许可。本项目为独立的 TypeScript 实现，设计灵感源自 Apache-2.0 开源项目 [jonex-wiki](https://github.com/yuezhiai/jonex-wiki)，署名详情见 [NOTICE](NOTICE)。

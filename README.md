@@ -1,5 +1,7 @@
 # Course Wiki
 
+English | [简体中文](README.zh-CN.md)
+
 Course Wiki indexes course notes in Obsidian. Use the sidebar to search lectures, labs, revision notes, and wiki pages, then jump to the matching lines in the original Markdown. The same local index is available to assistants through the Model Context Protocol (MCP). Clients can read source evidence with line numbers and retrieve complete Markdown tables.
 
 Put each course's Markdown in its own top-level folder, such as `DEMO101/`. Each course can have a `Wiki/` subfolder for concept pages and coverage reports. The index uses paths, headings, and frontmatter to classify notes, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, and review course health. On desktop, the sidebar also offers MCP configuration.
