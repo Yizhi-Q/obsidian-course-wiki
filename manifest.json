@@ -1,7 +1,7 @@
 {
   "id": "course-wiki",
   "name": "Course Wiki",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "minAppVersion": "1.8.0",
   "description": "Search course notes, verify evidence, and provide local MCP access.",
   "author": "Yizhi-Q",
