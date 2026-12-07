@@ -70,6 +70,10 @@ Want to see **which Wiki page needs review after an edit to `Lecture 2 - Regular
 | --- | --- |
 | ![This note shows verified coverage, the citing wiki page, and the complete optimizer table selected at lines 23–28](docs/assets/screenshot-search-and-note.png) | ![Courses shows 33% verified coverage and the read-only MCP server with recent successful tool calls](docs/assets/screenshot-courses-and-mcp.png) |
 
+![ML-101 Evidence Provenance Graph with Lecture 2 selected, its stale citation highlighted, and the Check wiki report open in the Courses sidebar](docs/assets/screenshot-evidence-graph.png)
+
+*Selecting Lecture 2 traces its stale citation to the concept page and up to the Wiki Index.*
+
 Open **Evidence Wiki MCP: Open sidebar** (or assign a hotkey to **Evidence Wiki MCP: Focus course search**):
 
 - **Collapsible MCP Status Bar (Desktop)**: Shows live status dot (`online` / `stopped` / `error`) and permission pill (`Read-only` / `Wiki write`). Expand for **Test MCP**, ready-to-copy **HTTP / Stdio configs**, and an in-memory log of the last 20 tool calls.

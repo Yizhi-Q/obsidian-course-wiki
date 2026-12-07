@@ -69,6 +69,10 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 | --- | --- |
 | ![This note 显示已验证的覆盖状态、引用它的 Wiki 页面，并在编辑器中选中第 23–28 行的完整优化器表格](docs/assets/screenshot-search-and-note.png) | ![Courses 显示 33% 的已验证覆盖率，以及只读 MCP 服务的近期成功调用](docs/assets/screenshot-courses-and-mcp.png) |
 
+![ML-101 证据溯源图选中了 Lecture 2 并高亮过期引用，Courses 侧边栏打开了 Check wiki 报告](docs/assets/screenshot-evidence-graph.png)
+
+*选中 Lecture 2，即可沿过期引用追溯到概念页和 Wiki 索引。*
+
 从命令面板打开 **Evidence Wiki MCP: Open sidebar**（也可给 **Evidence Wiki MCP: Focus course search** 绑定快捷键）：
 
 - **顶部可折叠 MCP 状态条（桌面端）**：实时显示状态圆点（在线 / 停止 / 异常）和权限徽章（`Read-only` / `Wiki write`）；展开即可 **Test MCP**、一键生成 **HTTP / Stdio 配置**，并查看最近 20 次工具调用耗时与结果。
