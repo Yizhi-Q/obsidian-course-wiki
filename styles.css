@@ -32,10 +32,10 @@
 
 /* Segmented tabs */
 .course-wiki-tabs { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); display: grid; gap: 4px; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 3px; }
-.course-wiki-tab { align-items: center; background: transparent; border: none; border-radius: var(--radius-s); box-shadow: none; color: var(--text-muted); display: inline-flex; font-size: var(--font-ui-smaller); font-weight: 500; gap: 5px; justify-content: center; padding: 6px 8px; transition: background-color 120ms ease, color 120ms ease; }
+.course-wiki-tab { align-items: center; background: transparent; border: none; border-radius: var(--radius-s); box-shadow: none; color: var(--text-muted); display: inline-flex; font-size: var(--font-ui-smaller); font-weight: 500; gap: 4px; justify-content: center; min-width: 0; overflow: hidden; padding: 6px 4px; transition: background-color 120ms ease, color 120ms ease; white-space: nowrap; }
 .course-wiki-tab:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .course-wiki-tab.is-active { background: var(--background-primary); box-shadow: var(--shadow-s); color: var(--text-normal); font-weight: 600; }
-.course-wiki-tab-icon { align-items: center; display: inline-flex; height: 14px; width: 14px; }
+.course-wiki-tab-icon { align-items: center; display: inline-flex; flex: 0 0 auto; height: 14px; width: 14px; }
 .course-wiki-tab-icon svg { height: 14px; width: 14px; }
 .course-wiki-tab-dot { background: var(--color-orange); border-radius: 50%; display: inline-block; height: 6px; width: 6px; }
 .course-wiki-tab-count { background: var(--background-modifier-border); border-radius: 999px; color: var(--text-muted); font-size: 10px; line-height: 1.2; padding: 1px 5px; }

@@ -335,7 +335,7 @@ export class EvidenceGraphView extends ItemView {
         d = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
       }
       const highlighted = blast ? blast.connectedEdges.has(edge) : true;
-      const cls = `course-wiki-graph-edge ${edgeTone(edge)}${blast ? (highlighted ? " is-highlighted" : " is-dimmed") : ""}`;
+      const cls = ["course-wiki-graph-edge", edgeTone(edge), ...(blast ? [highlighted ? "is-highlighted" : "is-dimmed"] : [])];
       svg.createSvg("path", { cls, attr: { d } });
     }
 

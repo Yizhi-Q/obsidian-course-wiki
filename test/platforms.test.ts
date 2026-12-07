@@ -92,7 +92,7 @@ void test("Windows MCP configurations preserve executable and vault paths as ind
   });
 });
 
-type ElementOptions = { text?: string; value?: string; cls?: string; attr?: Record<string, string> };
+type ElementOptions = { text?: string; value?: string; cls?: string | string[]; attr?: Record<string, string> };
 type Listener = () => void;
 type FixtureEvent = { key: string; preventDefault(): void };
 
@@ -111,7 +111,8 @@ class Element {
   constructor(readonly tag = "div", readonly options: ElementOptions = {}) {
     this.text = options.text ?? "";
     this.value = options.value ?? "";
-    for (const name of (options.cls ?? "").split(/\s+/).filter(Boolean)) this.classes.add(name);
+    const rawCls = Array.isArray(options.cls) ? options.cls : (options.cls ?? "").split(/\s+/);
+    for (const name of rawCls.filter(Boolean)) this.classes.add(name);
   }
   empty() { this.children.length = 0; }
   addClass(...names: string[]) { for (const name of names) for (const part of name.split(/\s+/).filter(Boolean)) this.classes.add(part); }
@@ -128,7 +129,16 @@ class Element {
     this.children.push(child);
     return child;
   }
-  createSvg(tag: string, options?: ElementOptions) { return this.createEl(tag, options); }
+  createSvg(tag: string, options?: ElementOptions) {
+    // Match Obsidian Desktop's SVGElement.createSvg: cls passed as a string with whitespace throws InvalidCharacterError.
+    if (typeof options?.cls === "string" && /\s/.test(options.cls)) {
+      throw new Error(`InvalidCharacterError: SVG class token contains whitespace: "${options.cls}"`);
+    }
+    if (Array.isArray(options?.cls) && options.cls.some(token => /\s/.test(token))) {
+      throw new Error("InvalidCharacterError: SVG class token contains whitespace");
+    }
+    return this.createEl(tag, options);
+  }
   createDiv(options?: ElementOptions) { return this.createEl("div", options); }
   createSpan(options?: ElementOptions) { return this.createEl("span", options); }
   addEventListener(event: string, handler: (event?: FixtureEvent) => void) { this.events.set(event, handler); }
