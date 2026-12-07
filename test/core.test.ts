@@ -831,6 +831,8 @@ void test("verifyWithGraph matches verify exactly with zero extra disk reads acr
   await wiki.refresh(true);
   const brokenState = await wiki.verifyWithGraph(course);
   assert.ok(brokenState.report.state_error);
+  assert.equal(defaultGraphFilter(brokenState.report), "all");
+  assert.ok(!projectEvidenceGraph(brokenState.graph, brokenState.report, { filter: "all" }).issueGroups.some(group => group.id === "uncovered"));
   assert.equal(brokenState.graph.nodes.find(n => n.path === srcA)?.status, "unknown");
   assert.ok(brokenState.graph.edges.some(e => e.kind === "navigates" && e.from === `${course}/Wiki/Concept A.md` && e.to === `${course}/Wiki/Concept B.md`));
 });
@@ -853,6 +855,9 @@ void test("large 155-note course caps graph rendering at 40 nodes / 80 edges and
 
   const { report, graph } = await wiki.verifyWithGraph(course);
   assert.ok(graph.nodes.length >= 157);
+  const defaultView = projectEvidenceGraph(graph, report, { filter: "all" });
+  assert.equal(defaultView.focus, `${course}/Wiki/00 - BIG101 Wiki Index.md`);
+  assert.ok(defaultView.visibleNodes.some(node => node.kind === "index"));
   const hubPath = `${course}/Wiki/Hub Concept.md`;
   const page1 = projectEvidenceGraph(graph, report, { filter: "all", focus: hubPath, page: 1 });
   assert.equal(page1.mode, "summary");

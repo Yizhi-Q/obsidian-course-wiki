@@ -109,7 +109,7 @@ export class LlmCompiler {
     checkAbort(signal);
     if (!compilerReady(this.settings)) throw new Error("Configure the LLM API URL, API key and model first");
     const url = endpoint(this.settings.baseUrl.trim());
-    await this.wiki.refreshExternal();
+    await this.wiki.refreshExternal(courseName);
     const course = this.wiki.findCourse(courseName);
     const changes = this.wiki.changes(courseName);
     const sources = course.notes.filter(isSource).sort((a, b) => Number(b.role === "lecture") - Number(a.role === "lecture"));

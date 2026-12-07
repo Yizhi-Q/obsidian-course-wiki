@@ -214,9 +214,15 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     setViewState(state: { type: string }): Promise<void>;
     openFile(file: TFile, options: unknown): Promise<void>;
   }[] = [];
+  const activatedLeaves: unknown[] = [];
+  let openFileHook: ((file: TFile) => Promise<void>) | undefined;
+  const openFile = async (file: TFile, options: unknown) => {
+    await openFileHook?.(file);
+    note.opened = { file, options };
+  };
   let mostRecentLeaf: { view: { getViewType?: () => string }; openFile(file: TFile, options: unknown): Promise<void> } = {
     view: Object.assign(note, { getViewType: () => "markdown" }),
-    openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
+    openFile,
   };
   let activeFile = lecture;
   const workspaceEvents = new Map<string, Listener>();
@@ -236,7 +242,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
           await leaf.view.onOpen();
           mostRecentLeaf = leaf as unknown as typeof mostRecentLeaf;
         },
-        openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
+        openFile,
       };
       graphLeaves.push(leaf);
       return leaf;
@@ -247,6 +253,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
         mostRecentLeaf = { view: typed.view, openFile: typed.openFile ?? (async () => {}) };
       }
     },
+    setActiveLeaf: (leaf: unknown) => { activatedLeaves.push(leaf); },
     getActiveFile: () => new TFile(activeFile),
     getMostRecentLeaf: () => mostRecentLeaf,
   };
@@ -436,7 +443,8 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   return {
     context, module, commands, files, notices, imports, requests, sidebar, graphLeaves, note, vault, flushTimers, reads, listings, listeners, metadata,
     setActiveFile: (path: string) => { activeFile = path; workspaceEvents.get("file-open")?.(); },
-    openedSettings, commandActions, picker: () => pickers.at(-1)!,
+    openedSettings, commandActions, activatedLeaves, picker: () => pickers.at(-1)!,
+    setOpenFileHook: (hook?: (file: TFile) => Promise<void>) => { openFileHook = hook; },
     setReadHook: (hook?: (path: string) => Promise<void>) => { readHook = hook; },
     settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
   };
@@ -533,7 +541,7 @@ void test("desktop plugin serves the Vault API index and displays selectable MCP
     assert.deepEqual(app.imports.filter(id => id.startsWith("node:")), ["node:crypto", "node:http", "node:timers"]);
     assert.ok(!app.commands.some(command => command.startsWith("copy-")));
     const response = await requestHttp(new URL(plugin.mcpUrl), {
-      method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" },
+      method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "wiki_list_courses" } }),
     });
     const result = await readHttpJson(response) as { result: { structuredContent: { items: { course: string }[] } } };
@@ -707,6 +715,8 @@ void test("mobile workbench follows course filters, highlights safe text and jum
     hit.dispatch("keydown", "Enter");
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(app.note.opened?.file.path, other);
+    const options = app.note.opened?.options as { state: { mode: string; source: boolean } };
+    assert.deepEqual([options.state.mode, options.state.source], ["source", true]);
     assert.equal(app.note.selection?.from.line, 6);
     assert.ok(app.notices.some(text => text.includes("latest indexed location")));
 
@@ -1048,8 +1058,90 @@ void test("Evidence Provenance Graph opens from report with zero extra reads, tr
     app.commandActions.get("open-evidence-graph")?.();
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(app.graphLeaves.filter(leaf => leaf.view?.getViewType() === "course-wiki-graph").length, 1);
+    assert.equal(app.activatedLeaves.at(-1), graphLeaf);
+
+    const graphButton = (text: string) => graphEl.descendants().find(el => el.tag === "button" && el.text === text)!;
+    graphButton("All").click();
+    graphEl.descendants().find(el => el.options.attr?.["data-path"] === lab)!.click();
+    assert.ok(graphButton("Clear focus"));
+    graphButton("Stale").click();
+    assert.equal(graphEl.descendants().find(el => el.options.attr?.["data-path"] === lab), undefined);
+    assert.equal(graphButton("Clear focus"), undefined);
+
+    // Obsidian does not emit a vault event when sync changes a hidden state file.
+    app.files.set("DEMO101/Wiki/.wiki_state.json", new TextEncoder().encode("{corrupt"));
+    graphButton("Refresh").click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(graphEl.descendants().some(el => el.text.includes("Citation state could not be read")));
+    assert.ok(!graphEl.descendants().some(el => el.text.includes("0 verified")));
+    assert.ok(sidebarEl.descendants().some(el => el.text === "Citation state is unavailable. Check wiki for details."));
+    assert.ok(!sidebarEl.descendants().some(el => el.tag === "progress"));
+
     assert.equal(app.imports.every(id => id === "obsidian"), true, "Mobile bundle must load zero Node modules");
   } finally {
     plugin.onunload();
+  }
+});
+
+void test("rapid note navigation finishes in click order on the same leaf", async () => {
+  const app = fixtureApp();
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    let resume!: () => void;
+    const blockedFirstOpen = new Promise<void>(resolve => { resume = resolve; });
+    const requested: string[] = [];
+    app.setOpenFileHook(async file => {
+      requested.push(file.path);
+      if (file.path === lecture) await blockedFirstOpen;
+    });
+    const first = plugin.openNote(lecture);
+    const last = plugin.openNote(lab);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    resume();
+    await Promise.all([first, last]);
+    assert.deepEqual(requested, [lecture, lab]);
+    assert.equal(app.note.opened?.file.path, lab);
+  } finally {
+    plugin.onunload();
+  }
+});
+
+void test("desktop MCP audits reload hidden citation state without a vault event", async () => {
+  const app = fixtureApp(true);
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    const statePath = "DEMO101/Wiki/.wiki_state.json";
+    const check = async (name: string) => {
+      const response = await requestHttp(new URL(plugin.mcpUrl!), {
+        method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { course: "DEMO101" } } }),
+      });
+      const body = await readHttpJson(response) as { result: { structuredContent: { state_error?: string } } };
+      return body.result.structuredContent.state_error;
+    };
+    assert.equal(await check("wiki_verify"), undefined);
+    app.files.set(statePath, new TextEncoder().encode("{corrupt"));
+    assert.ok(await check("wiki_verify"));
+    app.files.delete(statePath);
+    assert.equal(await check("wiki_scan_changes"), undefined);
+  } finally {
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
+    plugin.onunload();
+  }
+});
+
+void test("sidebar and graph styles adapt to the width of their panes", async () => {
+  const css = await readFile(new URL("../dist/styles.css", import.meta.url), "utf8");
+  assert.match(css, /\.course-wiki\s*\{[^}]*container:\s*evidence-wiki-sidebar\s*\/\s*inline-size/);
+  assert.match(css, /@container evidence-wiki-sidebar \(max-width: 300px\)\s*\{\s*\.course-wiki-tab-icon\s*\{[^}]*display: none/);
+  assert.match(css, /\.course-wiki-graph-root\s*\{[^}]*container:\s*evidence-wiki-graph\s*\/\s*inline-size/);
+  assert.match(css, /@container evidence-wiki-graph \(max-width: 648px\)[\s\S]*?\.course-wiki-graph-columns\s*\{[^}]*flex-direction: column/);
+  for (const selector of ["filters", "pager"]) {
+    assert.match(css, new RegExp(`\\.course-wiki-graph-${selector}\\s*\\{[^}]*flex-wrap: wrap`));
   }
 });

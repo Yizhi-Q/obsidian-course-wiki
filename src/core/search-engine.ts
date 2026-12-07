@@ -1,3 +1,4 @@
+import { exceedsCharacterLimit } from "./bytes.ts";
 import { basename } from "./vault-path.ts";
 import { evidenceId } from "./evidence-reader.ts";
 import { headingAt, normalize } from "./markdown-parser.ts";
@@ -261,7 +262,7 @@ export class SearchEngine {
   search(input: SearchInput, stale = new Set<string>()): SearchHit[] {
     const mode = input.mode ?? "auto";
     const query = mode === "exact" ? input.query.replace(/\r\n?/g, "\n") : input.query.trim();
-    if (!query.trim() || query.length > 500) throw new Error("query must contain 1–500 characters");
+    if (!query.trim() || exceedsCharacterLimit(query, 500)) throw new Error("query must contain 1–500 characters");
     const limit = input.limit ?? 12;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("limit must be between 1 and 100");
     const eligible = (note: Note) => (!input.course || note.course === input.course) &&

@@ -1,4 +1,5 @@
 import manifest from "../../manifest.json" with { type: "json" };
+import { encode, exceedsCharacterLimit } from "../core/bytes.ts";
 import type { CourseWiki } from "../core/course-wiki.ts";
 import { roles } from "../core/vault-scanner.ts";
 import { prompts, promptText } from "./prompts.ts";
@@ -6,7 +7,8 @@ import type { SearchInput } from "../core/search-engine.ts";
 import type { Citation } from "../core/wiki-manager.ts";
 
 export const serverInfo: { name: string; version: string } = { name: manifest.id, version: manifest.version };
-export const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
+export const legacyProtocolVersion = "2025-03-26";
+export const protocolVersions = ["2025-11-25", "2025-06-18", legacyProtocolVersion];
 
 type ObjectValue = Record<string, unknown>;
 type Id = string | number | null;
@@ -338,7 +340,8 @@ function valid(value: unknown, schema: Schema): boolean {
   if ("anyOf" in schema) return schema.anyOf.some(option => valid(value, option));
   switch (schema.type) {
     case "null": return value === null;
-    case "string": return typeof value === "string" && value.length <= (schema.maxLength ?? Infinity) && (!schema.enum || schema.enum.includes(value));
+    case "string": return typeof value === "string" && !exceedsCharacterLimit(value, schema.maxLength ?? Infinity) &&
+      (!schema.enum || schema.enum.includes(value));
     case "integer": return typeof value === "number" && Number.isSafeInteger(value) && value >= (schema.minimum ?? -Infinity) && value <= (schema.maximum ?? Infinity);
     case "array": return Array.isArray(value) && value.length <= (schema.maxItems ?? Infinity) && value.every(item => valid(item, schema.items!));
     case "object":
@@ -370,6 +373,17 @@ export class Protocol {
   }
 
   async handle(message: unknown, protocolVersion?: string) {
+    if (!Array.isArray(message)) return this.handleMessage(message, protocolVersion);
+    if (protocolVersion !== legacyProtocolVersion || !message.length) return rpcError(null, -32600, "Invalid Request");
+    const replies = [];
+    for (const request of message as unknown[]) {
+      const reply = await this.handleMessage(request, protocolVersion);
+      if (reply !== undefined) replies.push(reply);
+    }
+    return replies.length ? replies : undefined;
+  }
+
+  private async handleMessage(message: unknown, protocolVersion?: string) {
     if (record(message) && message.jsonrpc === "2.0" && !Object.hasOwn(message, "method") && Object.hasOwn(message, "id") &&
       (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) return undefined;
     if (!record(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string" ||
@@ -426,7 +440,7 @@ export class Protocol {
         }
         case "tools/call": {
           const tool = tools.find(candidate => candidate.name === params.name);
-          const args = params.arguments ?? {};
+          const args = params.arguments === undefined ? {} : params.arguments;
           if (!tool) return rpcError(id, -32602, "Unknown tool or invalid tool arguments");
           const started = Date.now();
           let ok = false;
@@ -437,7 +451,7 @@ export class Protocol {
             const json = JSON.stringify(structuredContent);
             const content = [{ type: "text", text: json }];
             ok = true;
-            const omitStructured = !supportsStructuredOutput(protocolVersion) || (tool.name === "wiki_read_table" && json.length > 12_000);
+            const omitStructured = !supportsStructuredOutput(protocolVersion) || (tool.name === "wiki_read_table" && encode(json).byteLength > 12_000);
             return result(omitStructured ? { content } : { content, structuredContent });
           } catch (error) {
             return result({ isError: true, content: [{ type: "text", text: errorMessage(error) }] });
@@ -456,7 +470,7 @@ export class Protocol {
   private async call(name: string, args: ObjectValue) {
     if (name === "wiki_write_page" && !this.allowWrite()) throw new Error("MCP writes are disabled");
     if (name !== "wiki_write_page") {
-      if (name === "wiki_scan_changes" || name === "wiki_verify") await this.wiki.refreshExternal();
+      if (name === "wiki_scan_changes" || name === "wiki_verify") await this.wiki.refreshExternal(args.course as string | undefined);
       else await this.wiki.refresh(false);
     }
     switch (name) {

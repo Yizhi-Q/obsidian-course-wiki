@@ -4,7 +4,7 @@
 .course-wiki-status.is-online::before { background: var(--color-green); }
 .course-wiki-status.is-stopped::before { background: var(--text-faint); }
 
-.course-wiki { display: flex; flex-direction: column; gap: 10px; overflow: auto; padding: 12px; }
+.course-wiki { container: evidence-wiki-sidebar / inline-size; display: flex; flex-direction: column; gap: 10px; overflow: auto; padding: 12px; }
 .course-wiki-panel { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); min-width: 0; overflow-wrap: anywhere; padding: 10px 12px; }
 .course-wiki-panel h3, .course-wiki-panel h4 { margin: 0; }
 .course-wiki-panel summary { cursor: pointer; list-style: none; }
@@ -139,21 +139,25 @@
   .course-wiki-filter-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+@container evidence-wiki-sidebar (max-width: 300px) {
+  .course-wiki-tab-icon { display: none; }
+}
+
 /* Evidence Provenance Graph view */
-.course-wiki-graph-root { display: flex; flex-direction: column; gap: 12px; height: 100%; overflow: auto; padding: 16px; }
+.course-wiki-graph-root { container: evidence-wiki-graph / inline-size; display: flex; flex-direction: column; gap: 12px; height: 100%; overflow: auto; padding: 16px; }
 .course-wiki-graph-header { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
 .course-wiki-graph-title-group { display: flex; flex-direction: column; gap: 3px; }
 .course-wiki-graph-title { margin: 0; }
 .course-wiki-graph-controls { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
-.course-wiki-graph-filters { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); display: inline-flex; gap: 2px; padding: 2px; }
+.course-wiki-graph-filters { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; }
 .course-wiki-graph-filter { background: transparent; border: none; border-radius: var(--radius-s); box-shadow: none; color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: 500; padding: 4px 10px; }
 .course-wiki-graph-filter:hover { color: var(--text-normal); }
 .course-wiki-graph-filter.is-active { background: var(--background-primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14); color: var(--text-normal); }
 .course-wiki-graph-banner { margin: 0; }
 .course-wiki-graph-empty { margin: 24px auto; max-width: 440px; }
 .course-wiki-graph-summary { display: flex; flex-direction: column; gap: 8px; }
-.course-wiki-graph-issue-groups { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.course-wiki-graph-pager { align-items: center; display: flex; gap: 8px; }
+.course-wiki-graph-issue-groups { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+.course-wiki-graph-pager { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
 
 .course-wiki-graph-scroll { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); overflow: auto; }
 .course-wiki-graph-stage { box-sizing: border-box; min-height: var(--cw-graph-h, 160px); min-width: var(--cw-graph-w, 720px); padding: 16px; position: relative; }
@@ -187,11 +191,14 @@
 
 .course-wiki-graph-inspector { display: flex; flex-direction: column; gap: 8px; }
 .course-wiki-graph-inspector h3, .course-wiki-graph-inspector h4 { margin: 0; }
-.course-wiki-graph-relations { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 4px; }
+.course-wiki-graph-relations { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); margin-top: 4px; }
 .course-wiki-graph-rel-col { display: flex; flex-direction: column; gap: 4px; }
 
 @media (max-width: 680px) {
   .course-wiki-graph-root { padding: 10px; }
+}
+
+@container evidence-wiki-graph (max-width: 648px) {
   .course-wiki-graph-svg { display: none; }
   .course-wiki-graph-stage { min-height: auto; min-width: 0; padding: 10px; }
   .course-wiki-graph-columns { flex-direction: column; gap: 14px; }

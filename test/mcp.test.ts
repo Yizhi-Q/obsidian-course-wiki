@@ -136,6 +136,38 @@ void test("SDK stdio automatically falls back to headless, read-only by default"
   assert.equal((await writePage(client)).isError, true);
 });
 
+void test("headerless HTTP supports legacy batches and newer revisions reject them", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  const http = new HttpMcp(new Protocol(wiki, () => false), "fixture", runtime);
+  await http.start(0);
+  t.after(() => http.stop());
+  const message = (method: string, id?: number) => ({ jsonrpc: "2.0", method, id });
+  const post = (body: unknown, version?: string) => requestHttp(new URL(http.url!), {
+    method: "POST",
+    headers: {
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      ...(version ? { "MCP-Protocol-Version": version } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const notification = message("notifications/initialized");
+  const list = message("tools/list", 1);
+  const ping = message("ping", 2);
+  const old = await readHttpJson(await post([notification, list, ping])) as { id: number; result: { tools: object[] } }[];
+  assert.deepEqual(old.map(reply => reply.id), [1, 2]);
+  assert.ok(old[0].result.tools.every(tool => !Object.hasOwn(tool, "outputSchema")));
+  const accepted = await post([notification]);
+  accepted.resume();
+  assert.equal(accepted.statusCode, 202);
+  for (const version of ["2025-06-18", "2025-11-25"]) {
+    const reply = await readHttpJson(await post([list, ping], version)) as { error: { code: number } };
+    assert.equal(reply.error.code, -32600);
+  }
+});
+
 void test("stdio discovers configured plugin port, uses plugin exclusions and respects plugin auth and writes", async t => {
   const data = await fixture();
   t.after(data.close);
@@ -290,6 +322,8 @@ void test("MCP exposes paged table JSON without duplicating large payloads and v
   const value = "cell ".repeat(1600);
   const source = `# Table\n| Label | Value |\n| --- | --- |\n| A | ${value} |\n| B | ${value} |\n| C | ${value} |`;
   await data.write(path, source);
+  const unicodePath = "DEMO101/Lecture Unicode Table.md";
+  await data.write(unicodePath, `| Label | Value |\n| --- | --- |\n| A | ${"中".repeat(4_500)} |\n| B | small |`);
   const { client, transport } = startStdio(t, data.root, ["--standalone", "--allow-write"]);
   await client.connect(transport);
   const table = (arguments_: Record<string, unknown>) => client.callTool({ name: "wiki_read_table", arguments: { path, table_index: 1, ...arguments_ } });
@@ -313,6 +347,11 @@ void test("MCP exposes paged table JSON without duplicating large payloads and v
   assert.equal((continued.structuredContent as { text: string }).text, source.split("\n")[3].slice(10, 20));
   const last = await table({ row_start: page.next_row, content_hash: page.content_hash });
   assert.deepEqual((last.structuredContent as { rows: string[][] }).rows, [["C", value.trim()]]);
+  const unicode = await table({ path: unicodePath, limit: 1 });
+  assert.equal(unicode.structuredContent, undefined);
+  const unicodeText = (unicode.content as { text: string }[])[0].text;
+  assert.ok(Buffer.byteLength(unicodeText) > 12_000 && unicodeText.length < 12_000);
+  assert.equal((JSON.parse(unicodeText) as { next_row: number }).next_row, 1);
   await data.write(path, source.replace("| C |", "| D |"));
   const changed = await read({ evidence_id: first.evidence_id, char_offset: first.next_char_offset });
   assert.equal((changed.structuredContent as { freshness: string }).freshness, "stale");
@@ -331,6 +370,32 @@ void test("MCP exposes paged table JSON without duplicating large payloads and v
   assert.deepEqual((created.structuredContent as { cited_sources: string[] }).cited_sources, [path]);
   const text = await readFile(join(data.root, "DEMO101/Wiki/Merged.md"), "utf8");
   assert.match(text, /section-start source-a -->\n## First lecture\n\nCondition from table C/);
+});
+
+void test("tool arguments reject null and honor Unicode lengths advertised by the input schema", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const { client, transport } = startStdio(t, data.root, ["--standalone", "--allow-write"]);
+  await client.connect(transport);
+  const search = (await client.listTools()).tools.find(tool => tool.name === "wiki_search")!;
+  const validate = new Ajv().compile(search.inputSchema);
+  const within = { query: "🧪".repeat(500), mode: "exact" };
+  const over = { ...within, query: within.query + "🧪" };
+  assert.equal(validate(within), true);
+  assert.equal(validate(over), false);
+  assert.equal((await client.callTool({ name: search.name, arguments: within })).isError, undefined);
+  await assert.rejects(client.callTool({ name: search.name, arguments: over }), /invalid tool arguments/i);
+  await assert.rejects(client.callTool({ name: "wiki_list_courses", arguments: null! }), /invalid tool arguments/i);
+  const title = "🧪".repeat(200);
+  const write = await client.callTool({
+    name: "wiki_write_page",
+    arguments: {
+      course: "DEMO101", relative_path: "Unicode.md", content: "Evidence", cited_sources: [lecture],
+      expected_page_hash: null, section_id: "unicode", section_title: title,
+    },
+  });
+  assert.equal(write.isError, undefined);
+  assert.ok((await readFile(join(data.root, "DEMO101/Wiki/Unicode.md"), "utf8")).includes(title));
 });
 
 void test("MCP tools advertise complete parameter descriptions, annotations, workflow instructions, and first-compile prompt", async t => {

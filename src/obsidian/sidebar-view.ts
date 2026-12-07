@@ -552,7 +552,9 @@ export class Sidebar extends ItemView {
 
         const totalSources = item.verified_sources.length + item.stale_sources.length +
           item.linked_only_sources.length + item.unreachable_sources.length + item.uncovered_sources.length;
-        if (totalSources > 0) {
+        if (item.state_error) {
+          card.createDiv({ cls: "course-wiki-alert", text: "Citation state is unavailable. Check wiki for details." });
+        } else if (totalSources > 0) {
           const progressRow = card.createDiv({ cls: "course-wiki-progress-row" });
           const pct = Math.round((item.verified_sources.length / totalSources) * 100);
           progressRow.createSpan({ cls: "course-wiki-muted", text: `Sources with current citations · ${item.verified_sources.length} / ${totalSources} (${pct}%)` });
@@ -606,13 +608,17 @@ export class Sidebar extends ItemView {
 
         const metrics = card.createDiv({ cls: "course-wiki-badges" });
         const badges: [number, string, string][] = [
-          [item.uncovered_sources.length, "uncovered", "is-muted"],
+          [item.state_error ? 0 : item.uncovered_sources.length, "uncovered", "is-muted"],
+          [item.stale_sources.length, "stale sources", "is-warn"],
+          [item.linked_only_sources.length, "linked only", "is-info"],
+          [item.unreachable_sources.length, "unreachable sources", "is-warn"],
+          [item.orphan_pages.length, "orphan concepts", "is-warn"],
           [item.source_changed.length, "source changes", "is-warn"],
           [item.page_edited.length, "edited pages", "is-info"],
           [item.broken_links.length, "broken links", "is-danger"],
         ];
         const shown = badges.filter(([count]) => count > 0);
-        if (!shown.length && totalSources > 0) {
+        if (!shown.length && totalSources > 0 && item.index_path && !item.state_error) {
           metrics.createSpan({ cls: "course-wiki-pill is-ok", text: "All clear" });
         } else {
           for (const [count, label, tone] of shown) {
@@ -663,9 +669,9 @@ export class Sidebar extends ItemView {
       ["Pages with changed sources", "is-warn", noteLinks(report.source_changed)],
       ["Manually edited pages", "is-info", noteLinks(report.page_edited)],
       ["Stale sources", "is-warn", noteLinks(report.stale_sources)],
-      ["Linked-only sources", "is-info", noteLinks(report.linked_only_sources)],
+      ["Linked-only sources", "is-info", report.state_error ? [] : noteLinks(report.linked_only_sources)],
       ["Unreachable sources", "is-warn", noteLinks(report.unreachable_sources)],
-      ["Uncovered sources", "is-muted", noteLinks(report.uncovered_sources)],
+      ["Uncovered sources", "is-muted", report.state_error ? [] : noteLinks(report.uncovered_sources)],
     ];
     const nonEmpty = sections.filter(([, , items]) => items.length > 0);
     if (!nonEmpty.length && !report.state_error && report.index_path) {

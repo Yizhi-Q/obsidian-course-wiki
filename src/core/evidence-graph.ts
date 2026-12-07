@@ -55,7 +55,7 @@ export function reportHasIssues(report: VerifyReport) {
 }
 
 export function defaultGraphFilter(report: VerifyReport): GraphFilter {
-  return reportHasIssues(report) ? "issues" : "all";
+  return !report.state_error && reportHasIssues(report) ? "issues" : "all";
 }
 
 export function traceBlastRadius(graph: EvidenceGraph, startPath: string): BlastRadius {
@@ -111,7 +111,7 @@ export function buildIssueGroups(graph: EvidenceGraph, report: VerifyReport): Is
     { id: "stale", label: "Stale citations & changed sources", tone: "is-warn", paths: [...staleNodes].sort() },
     { id: "orphan", label: "Orphan concept pages", tone: "is-warn", paths: [...report.orphan_pages].sort() },
     { id: "unreachable", label: "Unreachable cited sources", tone: "is-warn", paths: [...report.unreachable_sources].sort() },
-    { id: "uncovered", label: "Uncovered sources", tone: "is-muted", paths: [...report.uncovered_sources].sort() },
+    { id: "uncovered", label: "Uncovered sources", tone: "is-muted", paths: report.state_error ? [] : [...report.uncovered_sources].sort() },
   ];
   return groups.filter(group => group.paths.length > 0);
 }
@@ -142,8 +142,6 @@ export function projectEvidenceGraph(
   const pageSize = options.pageSize ?? defaultGraphCaps.pageSize;
   const nodeByPath = new Map(graph.nodes.map(node => [node.path, node]));
   const focus = options.focus && nodeByPath.has(options.focus) ? options.focus : undefined;
-  const issueGroups = buildIssueGroups(graph, report);
-
   const selected = new Set<string>();
   const addWithNeighbors = (paths: Iterable<string>) => {
     for (const path of paths) {
@@ -186,6 +184,9 @@ export function projectEvidenceGraph(
     addWithNeighbors(selected);
   }
 
+  const issueGroups = buildIssueGroups(graph, report)
+    .map(group => ({ ...group, paths: group.paths.filter(path => selected.has(path)) }))
+    .filter(group => group.paths.length > 0);
   if (focus) selected.add(focus);
 
   const filteredNodes = graph.nodes.filter(node => selected.has(node.path));
@@ -209,7 +210,8 @@ export function projectEvidenceGraph(
     };
   }
 
-  const effectiveFocus = focus ?? issueGroups[0]?.paths[0] ?? filteredNodes[0]?.path;
+  const index = options.filter === "all" ? filteredNodes.find(node => node.kind === "index")?.path : undefined;
+  const effectiveFocus = focus ?? index ?? issueGroups[0]?.paths[0] ?? filteredNodes[0]?.path;
   if (!effectiveFocus) {
     return {
       mode: "summary",

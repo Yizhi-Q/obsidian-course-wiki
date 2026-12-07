@@ -1,5 +1,5 @@
 import { assertPageVersion, pageVersion } from "./page-version.ts";
-import { decode, encode, hash } from "./bytes.ts";
+import { decode, encode, exceedsCharacterLimit, hash } from "./bytes.ts";
 import { normalize, normalizeWikiLinkPaths, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
 import { basename, relativeLink, relativePath, safeParts, vaultPath, windowsSegment } from "./vault-path.ts";
 import { indexTitle, isSource, removedSourceMarker, pageChanges, pageDependencies, stalePages, stateName, validSectionId, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
@@ -91,7 +91,7 @@ function managedSections(text: string) {
 
 function sectionBody(id: string, text: string, title?: string) {
   if (/^<!-- course-wiki:(?:section-|start -->|end -->)/m.test(text)) throw new Error("Content contains reserved managed block markers");
-  if (title !== undefined && (!title.trim() || title.length > 200 || /[\r\n]/.test(title))) throw new Error("Invalid section_title");
+  if (title !== undefined && (!title.trim() || exceedsCharacterLimit(title, 200) || /[\r\n]/.test(title))) throw new Error("Invalid section_title");
   return [`<!-- course-wiki:section-start ${id} -->`, ...(title ? [`## ${title}`, ""] : []), text, `<!-- course-wiki:section-end ${id} -->`].join("\n");
 }
 

@@ -5,6 +5,15 @@ export const encode = (text: string) => new TextEncoder().encode(text);
 export const decode = (bytes: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 export const hash = (value: string | Uint8Array) => bytesToHex(sha256(value));
 
+export function exceedsCharacterLimit(text: string, limit: number) {
+  if (text.length <= limit) return false;
+  let count = 0;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
+    if (++count > limit) return true;
+  }
+  return false;
+}
+
 export function base64url(text: string) {
   let binary = "";
   for (const byte of encode(text)) binary += String.fromCharCode(byte);

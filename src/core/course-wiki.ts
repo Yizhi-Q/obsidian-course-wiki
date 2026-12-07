@@ -76,8 +76,14 @@ export class CourseWiki {
     return affected;
   }
 
-  refreshExternal() {
-    return this.refresh(!this.native);
+  async refreshExternal(course?: string) {
+    if (this.native) await this.refreshCitationState(course);
+    else await this.refresh();
+  }
+
+  refreshCitationState(course?: string) {
+    const courses = course ? this.courseIds().filter(id => id === course) : this.courseIds();
+    return this.refreshPaths(courses.map(id => ({ path: `${id}/Wiki/${stateName}` })));
   }
 
   refreshPaths(changes: VaultChange[]) {

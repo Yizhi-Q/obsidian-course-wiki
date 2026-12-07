@@ -28,6 +28,7 @@ export default class CourseWikiPlugin extends Plugin {
   private server?: HttpMcp;
   private status?: HTMLElement;
   private serverQueue = Promise.resolve();
+  private noteQueue = Promise.resolve();
   private refreshTimer?: number;
   private readonly changedPaths = new Map<string, VaultChange>();
   private readonly metadataPaths = new Set<string>();
@@ -294,6 +295,13 @@ export default class CourseWikiPlugin extends Plugin {
     return snapshot;
   }
 
+  async refreshCitationState(course: string) {
+    await this.flushChanges();
+    const wiki = this.wiki;
+    const affected = await wiki.refreshCitationState(course);
+    if (wiki === this.wiki) this.updateSidebars(affected);
+  }
+
   async openEvidenceGraph(course: string, options?: { filter?: GraphFilter; focus?: string; useCached?: boolean }) {
     try {
       const snapshot = await this.getGraphSnapshot(course, options?.useCached ?? true);
@@ -304,6 +312,7 @@ export default class CourseWikiPlugin extends Plugin {
       }
       await this.app.workspace.revealLeaf(leaf);
       if (leaf.view instanceof EvidenceGraphView) leaf.view.showSnapshot(snapshot, options);
+      this.app.workspace.setActiveLeaf(leaf, { focus: true });
       return leaf.view instanceof EvidenceGraphView ? leaf.view : undefined;
     } catch (error) {
       new Notice(`Could not open evidence graph: ${errorMessage(error)}`);
@@ -364,13 +373,16 @@ export default class CourseWikiPlugin extends Plugin {
     await this.openNote(path, location.line_start, location.line_end);
   }
 
-  async openNote(path: string, start?: number, end = start) {
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) { new Notice("Source note has moved or been deleted"); return; }
-    try {
+  openNote(path: string, start?: number, end = start) {
+    this.noteQueue = this.noteQueue.then(async () => {
+      if (this.disposed) return;
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) { new Notice("Source note has moved or been deleted"); return; }
       const recent = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit);
       const leaf = recent && recent.view.getViewType() !== graphType ? recent : this.app.workspace.getLeaf("tab");
-      await leaf.openFile(file, start === undefined ? { active: true } : { active: true, state: { mode: "source" }, eState: { line: start - 1 } });
+      // Selecting a table in Live Preview can make Obsidian reformat and save it.
+      await leaf.openFile(file, start === undefined ? { active: true } :
+        { active: true, state: { mode: "source", source: true }, eState: { line: start - 1 } });
       if (start !== undefined && leaf.view instanceof MarkdownView) {
         const editor: Editor | undefined = leaf.view.editor;
         if (editor) {
@@ -380,11 +392,13 @@ export default class CourseWikiPlugin extends Plugin {
           editor.scrollIntoView({ from, to: from }, true);
         }
       }
-    } catch (error) { new Notice(`Could not open source: ${errorMessage(error)}`); }
+    }).catch(error => { new Notice(`Could not open source: ${errorMessage(error)}`); });
+    return this.noteQueue;
   }
 
   async verify(course: string) {
     try {
+      await this.refreshCitationState(course);
       const snapshot = await this.getGraphSnapshot(course, false);
       await this.openSidebar();
       for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {

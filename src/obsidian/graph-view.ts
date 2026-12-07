@@ -1,4 +1,4 @@
-import { ItemView, setIcon, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import {
   defaultGraphFilter,
   projectEvidenceGraph,
@@ -164,16 +164,13 @@ export class EvidenceGraphView extends ItemView {
       focus: this.focusPath,
       page: this.neighborPage,
     });
-    if (projection.mode === "summary" && projection.focus && !this.focusPath) {
-      this.focusPath = projection.focus;
-    }
-
     const header = root.createDiv({ cls: "course-wiki-graph-header" });
     const titleGroup = header.createDiv({ cls: "course-wiki-graph-title-group" });
     titleGroup.createEl("h2", { cls: "course-wiki-graph-title", text: report.display_name });
     titleGroup.createSpan({
       cls: "course-wiki-muted",
-      text: `${graph.nodes.length} nodes · ${graph.edges.length} edges · ${report.verified_sources.length} verified · ${report.stale_sources.length} stale · ${report.uncovered_sources.length} uncovered`,
+      text: `${graph.nodes.length} nodes · ${graph.edges.length} edges` + (report.state_error ? "" :
+        ` · ${report.verified_sources.length} verified · ${report.stale_sources.length} stale · ${report.uncovered_sources.length} uncovered`),
     });
 
     const controls = header.createDiv({ cls: "course-wiki-graph-controls" });
@@ -191,7 +188,9 @@ export class EvidenceGraphView extends ItemView {
         attr: { type: "button", "aria-pressed": String(this.filter === id) },
       });
       btn.addEventListener("click", () => {
+        if (this.filter === id) return;
         this.filter = id;
+        this.focusPath = undefined;
         this.neighborPage = 1;
         this.render();
       });
@@ -199,7 +198,9 @@ export class EvidenceGraphView extends ItemView {
 
     const refreshBtn = controls.createEl("button", { text: "Refresh", attr: { type: "button" } });
     refreshBtn.addEventListener("click", () => {
-      if (this.course) void this.loadCourse(this.course, { filter: this.filter, focus: this.focusPath, useCached: false });
+      if (this.course) void this.owner.refreshCitationState(this.course).catch(error => {
+        new Notice(`Could not refresh evidence graph: ${errorMessage(error)}`);
+      });
     });
 
     if (report.state_error) {
@@ -393,12 +394,14 @@ export class EvidenceGraphView extends ItemView {
       const openBtn = actions.createEl("button", { text: "Open note", cls: "mod-cta", attr: { type: "button" } });
       openBtn.addEventListener("click", () => { void this.owner.openNote(focused.path); });
     }
-    const clearBtn = actions.createEl("button", { text: "Clear focus", attr: { type: "button" } });
-    clearBtn.addEventListener("click", () => {
-      this.focusPath = undefined;
-      this.neighborPage = 1;
-      this.render();
-    });
+    if (this.focusPath) {
+      const clearBtn = actions.createEl("button", { text: "Clear focus", attr: { type: "button" } });
+      clearBtn.addEventListener("click", () => {
+        this.focusPath = undefined;
+        this.neighborPage = 1;
+        this.render();
+      });
+    }
 
     const badges = panel.createDiv({ cls: "course-wiki-badges" });
     badges.createSpan({ cls: `course-wiki-pill ${nodeStatusTone(focused.status)}`, text: nodeStatusLabel(focused.status) });
