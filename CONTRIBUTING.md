@@ -1,6 +1,6 @@
-# Contributing to Course Wiki
+# Contributing to Evidence Wiki MCP
 
-Thank you for your interest in contributing to **Course Wiki**! Whether you are reporting a bug, improving documentation or companion skills, or submitting code, this guide explains how the repository is structured and what checks every change must pass.
+Thank you for your interest in contributing to **Evidence Wiki MCP** *(plugin ID `course-wiki`)*! Whether you are reporting a bug, improving documentation or companion skills, or submitting code, this guide explains how the repository is structured and what checks every change must pass.
 
 ## Ways to contribute
 

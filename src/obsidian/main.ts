@@ -55,7 +55,7 @@ export default class CourseWikiPlugin extends Plugin {
       status.addClass("course-wiki-status");
       status.setAttribute("role", "button");
       status.setAttribute("tabindex", "0");
-      status.setAttribute("aria-label", "Open Course Wiki");
+      status.setAttribute("aria-label", "Open Evidence Wiki MCP");
       this.registerDomEvent(status, "click", () => { void this.openSidebar(); });
       this.registerDomEvent(status, "keydown", event => {
         if (event.key === "Enter" || event.key === " ") { event.preventDefault(); void this.openSidebar(); }
@@ -212,15 +212,19 @@ export default class CourseWikiPlugin extends Plugin {
   }
 
   private renderStatus() {
-    this.status?.setText(this.mcpUrl ? `Wiki MCP :${this.settings.port}` : "Wiki MCP stopped");
+    if (!this.status) return;
+    const online = Boolean(this.mcpUrl);
+    this.status.toggleClass("is-online", online);
+    this.status.toggleClass("is-stopped", !online);
+    this.status.setText(online ? `Evidence MCP :${this.settings.port}` : "Evidence MCP stopped");
   }
 
   async rebuild(notify = true) {
     try {
       await this.wiki.refresh();
       this.updateSidebars();
-      if (notify) new Notice("Course Wiki index refreshed");
-    } catch (error) { new Notice(`Course Wiki indexing failed: ${errorMessage(error)}`); }
+      if (notify) new Notice("Evidence Wiki MCP index refreshed");
+    } catch (error) { new Notice(`Evidence Wiki MCP indexing failed: ${errorMessage(error)}`); }
   }
 
   private scheduleRefresh() {

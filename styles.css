@@ -1,46 +1,136 @@
-.course-wiki-status { cursor: pointer; }
-.course-wiki { padding: 12px; overflow: auto; }
-.course-wiki-panel { border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); margin-bottom: 8px; padding: 10px; }
-.course-wiki-panel h4 { margin: 0 0 5px; }
+.course-wiki-status { align-items: center; cursor: pointer; display: inline-flex; gap: 6px; }
+.course-wiki-status.is-online::before,
+.course-wiki-status.is-stopped::before { border-radius: 50%; content: ""; display: inline-block; height: 7px; width: 7px; }
+.course-wiki-status.is-online::before { background: var(--color-green); }
+.course-wiki-status.is-stopped::before { background: var(--text-faint); }
+
+.course-wiki { display: flex; flex-direction: column; gap: 10px; overflow: auto; padding: 12px; }
+.course-wiki-panel { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); min-width: 0; overflow-wrap: anywhere; padding: 10px 12px; }
+.course-wiki-panel h3, .course-wiki-panel h4 { margin: 0; }
+.course-wiki-panel summary { cursor: pointer; list-style: none; }
+.course-wiki-panel summary::-webkit-details-marker { display: none; }
+.course-wiki-muted { color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.course-wiki-alert { color: var(--text-error); font-size: var(--font-ui-smaller); margin: 6px 0; }
+.course-wiki .is-hidden { display: none; }
+
+/* MCP collapsible status header */
+.course-wiki-mcp { padding: 8px 10px; }
+.course-wiki-mcp-summary { align-items: center; display: flex; gap: 8px; min-width: 0; }
+.course-wiki-mcp-status { flex: 1 1 auto; font-size: var(--font-ui-smaller); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.course-wiki-dot { border-radius: 50%; flex: 0 0 auto; height: 8px; width: 8px; }
+.course-wiki-dot.is-online { background: var(--color-green); }
+.course-wiki-dot.is-stopped { background: var(--text-faint); }
+.course-wiki-dot.is-error { background: var(--color-red); }
+.course-wiki-mcp-result:not(:empty) { background: var(--background-primary); border-radius: var(--radius-s); display: grid; font-size: var(--font-ui-smaller); gap: 3px; margin-top: 8px; overflow-wrap: anywhere; padding: 8px; }
+.course-wiki-mcp-check { color: var(--text-normal); }
+.course-wiki-section-head { margin-top: 10px; }
+.course-wiki-section-head h4 { color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: 600; }
+.course-wiki-activity { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); max-height: 14em; overflow: auto; }
+.course-wiki-activity-list { margin: 6px 0 0; padding-inline-start: 1.4em; }
+.course-wiki-activity-row { margin-bottom: 3px; }
+.course-wiki-activity-row.is-failed { color: var(--text-error); }
+
+/* Segmented tabs */
+.course-wiki-tabs { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); display: grid; gap: 4px; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 3px; }
+.course-wiki-tab { align-items: center; background: transparent; border: none; border-radius: var(--radius-s); box-shadow: none; color: var(--text-muted); display: inline-flex; font-size: var(--font-ui-smaller); font-weight: 500; gap: 5px; justify-content: center; padding: 6px 8px; transition: background-color 120ms ease, color 120ms ease; }
+.course-wiki-tab:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.course-wiki-tab.is-active { background: var(--background-primary); box-shadow: var(--shadow-s); color: var(--text-normal); font-weight: 600; }
+.course-wiki-tab-icon { align-items: center; display: inline-flex; height: 14px; width: 14px; }
+.course-wiki-tab-icon svg { height: 14px; width: 14px; }
+.course-wiki-tab-dot { background: var(--color-orange); border-radius: 50%; display: inline-block; height: 6px; width: 6px; }
+.course-wiki-tab-count { background: var(--background-modifier-border); border-radius: 999px; color: var(--text-muted); font-size: 10px; line-height: 1.2; padding: 1px 5px; }
+.course-wiki-tab.is-active .course-wiki-tab-count { background: var(--interactive-accent); color: var(--text-on-accent); }
+.course-wiki-tabpanel { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+
+/* Search box & filters */
+.course-wiki-search-card { padding: 10px; }
+.course-wiki-search-wrap { align-items: center; display: flex; gap: 4px; position: relative; }
+.course-wiki-search-glyph { align-items: center; color: var(--text-faint); display: inline-flex; left: 8px; pointer-events: none; position: absolute; }
+.course-wiki-search-glyph svg { height: 14px; width: 14px; }
+.course-wiki-search-wrap input[type="search"] { box-sizing: border-box; padding-inline: 28px 28px; width: 100%; }
+.course-wiki-clear-btn { align-items: center; background: transparent; border: none; box-shadow: none; color: var(--text-muted); display: inline-flex; height: 22px; justify-content: center; padding: 0; position: absolute; right: 4px; width: 22px; }
+.course-wiki-clear-btn:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.course-wiki-clear-btn svg { height: 13px; width: 13px; }
+.course-wiki-filter-grid { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 8px; }
+.course-wiki-filter-full { grid-column: 1 / -1; }
+.course-wiki-filter-grid select { box-sizing: border-box; font-size: var(--font-ui-smaller); max-width: 100%; min-width: 0; width: 100%; }
+
+/* Search results */
+.course-wiki-results { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.course-wiki-result { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); overflow: hidden; transition: border-color 120ms ease; }
+.course-wiki-result:hover { border-color: var(--interactive-accent); }
+.course-wiki-hit { align-items: flex-start; background: transparent; border: none; border-radius: 0; box-shadow: none; display: flex; flex-direction: column; font-weight: 600; gap: 4px; height: auto; overflow-wrap: anywhere; padding: 9px 11px; text-align: left; white-space: normal; width: 100%; }
+.course-wiki-hit:hover { background: var(--background-modifier-hover); }
+.course-wiki-hit > span { color: var(--text-muted); display: block; font-size: var(--font-ui-smaller); font-weight: normal; }
+.course-wiki-hit-meta { opacity: 0.9; }
+.course-wiki-excerpt { color: var(--text-normal); line-height: 1.45; white-space: pre-line; }
+.course-wiki-match { background: var(--text-highlight-bg); border-radius: 2px; color: var(--text-normal); padding: 0 2px; }
+.course-wiki-source, .course-wiki-source-static { border-left: 2px solid var(--interactive-accent); border-radius: 0; display: block; font-size: var(--font-ui-smaller); margin: 0 10px 8px; padding: 4px 8px; text-align: left; }
+.course-wiki-source { background: var(--background-primary); box-shadow: none; height: auto; max-width: calc(100% - 20px); overflow-wrap: anywhere; white-space: normal; width: calc(100% - 20px); }
+.course-wiki-source:hover { background: var(--background-modifier-hover); }
+.course-wiki-source.is-warn, .course-wiki-source-static.is-warn { border-left-color: var(--color-orange); }
+.course-wiki-source.is-danger, .course-wiki-source-static.is-danger { border-left-color: var(--color-red); }
+
+/* Pills & badges */
+.course-wiki-pill { border-radius: 999px; display: inline-flex; font-size: 11px; font-weight: 500; line-height: 1.3; padding: 2px 8px; white-space: nowrap; }
+.course-wiki-pill.is-ok { background: color-mix(in srgb, var(--color-green) 16%, transparent); color: var(--color-green); }
+.course-wiki-pill.is-warn { background: color-mix(in srgb, var(--color-orange) 16%, transparent); color: var(--color-orange); }
+.course-wiki-pill.is-danger { background: color-mix(in srgb, var(--color-red) 16%, transparent); color: var(--color-red); }
+.course-wiki-pill.is-info { background: color-mix(in srgb, var(--color-blue) 16%, transparent); color: var(--color-blue); }
+.course-wiki-pill.is-muted { background: var(--background-modifier-hover); color: var(--text-muted); }
+.course-wiki-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+
+/* Card headers, lists, progress */
+.course-wiki-card-head { align-items: center; display: flex; gap: 8px; justify-content: space-between; }
+.course-wiki-meta-right { flex: 0 0 auto; }
+.course-wiki-path { color: var(--text-muted); font-family: var(--font-monospace); font-size: 11px; margin-top: 3px; word-break: break-all; }
+.course-wiki-coverage-pill { margin-top: 8px; }
+.course-wiki-group { border-top: 1px solid var(--background-modifier-border); margin-top: 8px; padding-top: 8px; }
+.course-wiki-group summary { align-items: center; color: var(--text-normal); display: flex; font-size: var(--font-ui-smaller); font-weight: 600; gap: 6px; justify-content: space-between; }
+.course-wiki-list { display: flex; flex-direction: column; gap: 3px; list-style: none; margin: 6px 0 0; padding: 0; }
+.course-wiki-list-row { background: transparent; border: none; border-radius: var(--radius-s); box-shadow: none; color: var(--text-normal); display: block; font-size: var(--font-ui-smaller); height: auto; max-width: 100%; overflow-wrap: anywhere; padding: 5px 7px; text-align: start; white-space: normal; width: 100%; }
+.course-wiki-list-row:hover { background: var(--background-modifier-hover); }
+.course-wiki-list-row.is-warn { border-left: 2px solid var(--color-orange); padding-left: 7px; }
+.course-wiki-list-row.is-danger, .course-wiki-list-static.is-danger { border-left: 2px solid var(--color-red); color: var(--text-error); padding-left: 7px; }
+.course-wiki-list-static { font-size: var(--font-ui-smaller); padding: 4px 7px; }
+
+.course-wiki-courses { display: flex; flex-direction: column; gap: 8px; }
+.course-wiki-progress-row { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.course-wiki-progress { accent-color: var(--color-green); height: 6px; width: 100%; }
+
 .course-wiki-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.course-wiki-actions > * { box-sizing: border-box; max-width: 100%; min-width: 0; }
+.course-wiki-select-grow { flex: 1 1 130px; }
+.course-wiki-btn-icon { align-items: center; display: inline-flex; margin-right: 4px; }
+.course-wiki-btn-icon svg { height: 13px; width: 13px; }
 .course-wiki-config-panel { margin-top: 8px; }
 .course-wiki-config-hint { align-items: center; color: var(--text-muted); display: flex; font-size: var(--font-ui-smaller); gap: 6px; justify-content: space-between; margin-bottom: 4px; }
 .course-wiki-config { box-sizing: border-box; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); min-height: 110px; resize: vertical; width: 100%; }
-.course-wiki input[type="search"] { width: 100%; }
-.course-wiki-results { display: grid; gap: 6px; margin-top: 6px; }
-.course-wiki-hit { align-items: flex-start; display: flex; flex-direction: column; gap: 3px; height: auto; overflow-wrap: anywhere; padding: 8px; text-align: left; white-space: normal; width: 100%; }
-.course-wiki-hit > span { color: var(--text-muted); display: block; font-size: var(--font-ui-smaller); font-weight: normal; }
-.course-wiki-excerpt { white-space: pre-line; }
-.course-wiki-match { background: var(--text-highlight-bg); color: var(--text-normal); }
-.course-wiki-source, .course-wiki-report button { height: auto; max-width: 100%; overflow-wrap: anywhere; text-align: left; white-space: normal; }
-.course-wiki-source { margin-top: 4px; }
-.course-wiki-mcp-result:not(:empty) { margin-top: 8px; overflow-wrap: anywhere; }
+
+.course-wiki-empty { background: var(--background-secondary); border: 1px dashed var(--background-modifier-border); border-radius: var(--radius-m); padding: 14px 12px; text-align: center; }
+.course-wiki-empty-title { font-weight: 600; margin-bottom: 4px; }
+.course-wiki-empty-inline { margin: 4px 2px; }
+.course-wiki-mobile-notice { color: var(--text-muted); font-size: var(--font-ui-smaller); margin: 4px 2px 0; }
 .course-wiki-report { overflow-wrap: anywhere; }
 
-.course-wiki-panel { min-width: 0; overflow-wrap: anywhere; }
-.course-wiki input[type="search"], .course-wiki-actions > * { box-sizing: border-box; min-width: 0; max-width: 100%; }
-.course-wiki-results { grid-template-columns: minmax(0, 1fr); }
+/* Settings folder browser */
+.course-wiki-folder-setting .setting-item-control { flex-wrap: wrap; }
+.course-wiki-folder-setting textarea { max-width: 100%; min-width: 0; }
 
+/* Mobile touch & narrow viewport */
 .is-mobile .course-wiki input[type="search"],
 .is-mobile .course-wiki button,
 .is-mobile .course-wiki select,
-.is-mobile .course-wiki summary { min-height: 44px; }
-.is-mobile .course-wiki summary { padding-block: 10px; }
-.is-mobile .course-wiki-actions > * { flex: 1 1 auto; white-space: normal; }
-
-@media (max-width: 400px) {
-  .course-wiki { padding: 8px; }
-  .course-wiki-panel { padding: 8px; }
-}
-
-.course-wiki-note h3 { margin: 0 0 4px; }
-.course-wiki-note ul, .course-wiki-activity ol { margin-block: 4px; padding-inline-start: 1.25em; }
-.course-wiki-panel summary { cursor: pointer; }
-.course-wiki-note button { height: auto; max-width: 100%; overflow-wrap: anywhere; text-align: start; white-space: normal; }
-.course-wiki-activity { max-height: 15em; overflow: auto; font-size: var(--font-ui-smaller); }
-
-.course-wiki-folder-setting .setting-item-control { flex-wrap: wrap; }
-.course-wiki-folder-setting textarea { min-width: 0; max-width: 100%; }
+.is-mobile .course-wiki summary,
 .is-mobile .course-wiki-folder-setting button,
 .is-mobile .course-wiki-folder-setting textarea,
 .is-mobile .course-wiki-folder-picker .suggestion-item { min-height: 44px; }
+.is-mobile .course-wiki summary { padding-block: 10px; }
+.is-mobile .course-wiki-actions > * { flex: 1 1 auto; white-space: normal; }
+.is-mobile .course-wiki-clear-btn { height: 32px; min-height: 32px; width: 32px; }
+
+@media (max-width: 400px) {
+  .course-wiki { padding: 8px; }
+  .course-wiki-panel { padding: 8px 10px; }
+  .course-wiki-filter-grid { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,4 +1,4 @@
-import { ItemView, type WorkspaceLeaf } from "obsidian";
+import { ItemView, setIcon, type WorkspaceLeaf } from "obsidian";
 import { mobileMcpNotice } from "./settings.ts";
 import { basename } from "../core/vault-path.ts";
 import type CourseWikiPlugin from "./main.ts";
@@ -10,9 +10,20 @@ import { errorMessage } from "../mcp/protocol.ts";
 
 export const sidebarType = "course-wiki-sidebar";
 type Report = Awaited<ReturnType<CourseWiki["verify"]>>;
+type TabId = "search" | "note" | "courses";
+
+function statusTone(status: string) {
+  if (status === "current" || status === "verified") return "is-ok";
+  if (status === "stale") return "is-warn";
+  if (status === "missing" || status === "broken") return "is-danger";
+  if (status === "linked") return "is-info";
+  return "is-muted";
+}
 
 export class Sidebar extends ItemView {
   private status!: HTMLElement;
+  private statusDot?: HTMLElement;
+  private modeBadge?: HTMLElement;
   private courses!: HTMLElement;
   private context!: HTMLElement;
   private contextPath?: string;
@@ -21,6 +32,7 @@ export class Sidebar extends ItemView {
   private activityList?: HTMLElement;
   private report!: HTMLElement;
   private searchInput!: HTMLInputElement;
+  private searchClear?: HTMLButtonElement;
   private searchScope!: HTMLSelectElement;
   private searchCourse!: HTMLSelectElement;
   private searchTag!: HTMLSelectElement;
@@ -32,6 +44,11 @@ export class Sidebar extends ItemView {
   private format?: HTMLSelectElement;
   private configPanel?: HTMLElement;
   private configKind?: "stdio" | "http";
+  private activeTab: TabId = "search";
+  private readonly tabButtons = new Map<TabId, HTMLButtonElement>();
+  private readonly tabPanels = new Map<TabId, HTMLElement>();
+  private noteTabBadge?: HTMLElement;
+  private coursesTabBadge?: HTMLElement;
   private readonly health = new Map<string, Report>();
   private readonly pendingHealth = new Set<string>();
   private healthWiki?: CourseWiki;
@@ -41,17 +58,23 @@ export class Sidebar extends ItemView {
 
   constructor(leaf: WorkspaceLeaf, private readonly owner: CourseWikiPlugin) { super(leaf); }
   getViewType() { return sidebarType; }
-  getDisplayText() { return "Course Wiki"; }
+  getDisplayText() { return "Evidence Wiki MCP"; }
   getIcon() { return "library"; }
 
   async onOpen() {
     const root = this.contentEl;
     this.events = new AbortController();
+    this.tabButtons.clear();
+    this.tabPanels.clear();
     root.empty();
     root.addClass("course-wiki");
+
     if (this.owner.desktopMcp) {
-      const server = root.createEl("details", { cls: "course-wiki-panel" });
-      this.status = server.createEl("summary").createSpan({ attr: { role: "status" } });
+      const server = root.createEl("details", { cls: "course-wiki-panel course-wiki-mcp" });
+      const summary = server.createEl("summary", { cls: "course-wiki-mcp-summary" });
+      this.statusDot = summary.createSpan({ cls: "course-wiki-dot is-stopped", attr: { "aria-hidden": "true" } });
+      this.status = summary.createSpan({ cls: "course-wiki-mcp-status", attr: { role: "status" } });
+      this.modeBadge = summary.createSpan({ cls: "course-wiki-pill is-muted" });
       const actions = server.createDiv({ cls: "course-wiki-actions" });
       this.toggle = this.button(actions, "Start MCP", () => this.owner.toggleServer());
       this.restart = this.button(actions, "Restart", () => this.owner.restartServer());
@@ -64,15 +87,20 @@ export class Sidebar extends ItemView {
           if (!endpoint) return;
           const result = await this.owner.testMcp();
           testResult.empty();
-          for (const text of [result.endpoint, `MCP protocol ${result.version}`, "Vault matches", result.canWrite ? "Writes allowed in Wiki/" : "Read-only", `${result.courseCount} indexed courses`]) {
-            testResult.createDiv({ text });
-          }
+          const lines = [
+            result.endpoint,
+            `MCP protocol ${result.version}`,
+            "Vault matches",
+            result.canWrite ? "Writes allowed in Wiki/" : "Read-only",
+            `${result.courseCount} indexed courses`,
+          ];
+          for (const text of lines) testResult.createDiv({ cls: "course-wiki-mcp-check", text });
         } catch (error) {
           testResult.setText(`${endpoint} · ${errorMessage(error)}`);
         } finally { probe.disabled = false; }
       });
       const configActions = server.createDiv({ cls: "course-wiki-actions" });
-      this.format = configActions.createEl("select", { attr: { "aria-label": "MCP configuration format" } });
+      this.format = configActions.createEl("select", { cls: "course-wiki-select-grow", attr: { "aria-label": "MCP configuration format" } });
       this.format.createEl("option", { value: "json", text: "T3 / Claude JSON" });
       this.format.createEl("option", { value: "codex", text: "Codex TOML" });
       this.format.createEl("option", { value: "antigravity", text: "Antigravity JSON" });
@@ -82,19 +110,57 @@ export class Sidebar extends ItemView {
       this.button(configActions, "Stdio config", () => { this.showConfig("stdio"); return Promise.resolve(); });
       this.button(configActions, "HTTP config", () => { this.showConfig("http"); return Promise.resolve(); });
       this.configPanel = server.createDiv({ cls: "course-wiki-config-panel" });
-      server.createEl("h4", { text: "Recent tool calls" });
+      const activityHeader = server.createDiv({ cls: "course-wiki-section-head" });
+      activityHeader.createEl("h4", { text: "Recent tool calls" });
       this.activityList = server.createDiv({ cls: "course-wiki-activity" });
       this.activityPanel = server;
       server.addEventListener("toggle", () => this.refreshActivity(), { signal: this.events.signal });
     }
-    const search = root.createDiv({ cls: "course-wiki-panel" });
-    this.searchInput = search.createEl("input", { type: "search", placeholder: "Search course notes…", attr: { "aria-label": "Search course notes" } });
-    const filters = search.createDiv({ cls: "course-wiki-actions" });
+
+    const tabs = root.createDiv({ cls: "course-wiki-tabs", attr: { role: "tablist", "aria-label": "Evidence Wiki sections" } });
+    const addTab = (id: TabId, label: string, icon: string) => {
+      const btn = tabs.createEl("button", {
+        cls: "course-wiki-tab",
+        attr: { type: "button", role: "tab", "aria-selected": "false" },
+      });
+      const iconEl = btn.createSpan({ cls: "course-wiki-tab-icon", attr: { "aria-hidden": "true" } });
+      setIcon(iconEl, icon);
+      btn.createSpan({ text: label });
+      btn.addEventListener("click", () => this.selectTab(id), { signal: this.events!.signal });
+      this.tabButtons.set(id, btn);
+      return btn;
+    };
+    addTab("search", "Search", "search");
+    const noteTabBtn = addTab("note", "This note", "file-text");
+    this.noteTabBadge = noteTabBtn.createSpan({ cls: "course-wiki-tab-dot is-hidden", attr: { "aria-hidden": "true" } });
+    const coursesTabBtn = addTab("courses", "Courses", "graduation-cap");
+    this.coursesTabBadge = coursesTabBtn.createSpan({ cls: "course-wiki-tab-count is-hidden" });
+
+    const searchPanel = root.createDiv({ cls: "course-wiki-tabpanel", attr: { role: "tabpanel" } });
+    const search = searchPanel.createDiv({ cls: "course-wiki-panel course-wiki-search-card" });
+    const inputWrap = search.createDiv({ cls: "course-wiki-search-wrap" });
+    const searchGlyph = inputWrap.createSpan({ cls: "course-wiki-search-glyph", attr: { "aria-hidden": "true" } });
+    setIcon(searchGlyph, "search");
+    this.searchInput = inputWrap.createEl("input", { type: "search", placeholder: "Search notes, formulas, tables…", attr: { "aria-label": "Search course notes" } });
+    this.searchClear = inputWrap.createEl("button", {
+      cls: "course-wiki-clear-btn is-hidden",
+      attr: { type: "button", "aria-label": "Clear search" },
+    });
+    setIcon(this.searchClear, "x");
+    this.searchClear.addEventListener("click", () => {
+      this.searchInput.value = "";
+      this.updateClearButton();
+      this.results.empty();
+      this.hitButtons = [];
+      this.focusSearch();
+    }, { signal: this.events.signal });
+
+    const filters = search.createDiv({ cls: "course-wiki-filter-grid" });
+    this.searchCourse = filters.createEl("select", { cls: "course-wiki-filter-full", attr: { "aria-label": "Search course" } });
     this.searchScope = filters.createEl("select", { attr: { "aria-label": "Search scope" } });
     for (const label of ["All notes", "Wiki", "Lecture", "Quiz", "Lab", "Revision", "Table"]) {
       this.searchScope.createEl("option", { value: label === "All notes" ? "" : label.toLowerCase(), text: label });
     }
-    this.searchCourse = filters.createEl("select", { attr: { "aria-label": "Search course" } });
     this.searchTag = filters.createEl("select", { attr: { "aria-label": "Frontmatter tag" } });
     this.searchScope.addEventListener("change", () => this.search(), { signal: this.events.signal });
     this.searchCourse.addEventListener("change", () => {
@@ -103,19 +169,29 @@ export class Sidebar extends ItemView {
       this.search();
     }, { signal: this.events.signal });
     this.searchTag.addEventListener("change", () => this.search(), { signal: this.events.signal });
-    this.results = search.createDiv({ cls: "course-wiki-results", attr: { "aria-live": "polite" } });
+    this.results = searchPanel.createDiv({ cls: "course-wiki-results", attr: { "aria-live": "polite" } });
     this.searchInput.addEventListener("input", () => {
+      this.updateClearButton();
       this.results.empty();
       this.hitButtons = [];
       window.clearTimeout(this.searchTimer);
       this.searchTimer = window.setTimeout(() => this.search(), 120);
     }, { signal: this.events.signal });
     this.searchInput.addEventListener("keydown", event => this.navigateResults(event, -1), { signal: this.events.signal });
-    this.context = root.createDiv();
-    root.createEl("h3", { text: "Course health" });
-    this.courses = root.createDiv({ cls: "course-wiki-courses" });
-    this.report = root.createDiv({ cls: "course-wiki-report", attr: { "aria-live": "polite" } });
-    if (!this.owner.desktopMcp) this.status = root.createEl("p", { text: mobileMcpNotice });
+    this.tabPanels.set("search", searchPanel);
+
+    const notePanel = root.createDiv({ cls: "course-wiki-tabpanel", attr: { role: "tabpanel" } });
+    this.context = notePanel.createDiv();
+    this.tabPanels.set("note", notePanel);
+
+    const coursesPanel = root.createDiv({ cls: "course-wiki-tabpanel", attr: { role: "tabpanel" } });
+    this.courses = coursesPanel.createDiv({ cls: "course-wiki-courses" });
+    this.report = coursesPanel.createDiv({ cls: "course-wiki-report", attr: { "aria-live": "polite" } });
+    this.tabPanels.set("courses", coursesPanel);
+
+    if (!this.owner.desktopMcp) this.status = root.createEl("p", { cls: "course-wiki-mobile-notice", text: mobileMcpNotice });
+
+    this.selectTab(this.activeTab);
     this.renderContext();
     await this.refreshHealth();
   }
@@ -124,6 +200,8 @@ export class Sidebar extends ItemView {
     this.activityPanel = undefined;
     this.activityList = undefined;
     this.contextGroups.clear();
+    this.tabButtons.clear();
+    this.tabPanels.clear();
     this.health.clear();
     this.pendingHealth.clear();
     this.healthWiki = undefined;
@@ -132,8 +210,29 @@ export class Sidebar extends ItemView {
     this.contentEl.empty();
   }
 
-  private button(parent: HTMLElement, text: string, action: () => Promise<unknown>) {
-    const button = parent.createEl("button", { text, type: "button" });
+  private selectTab(tab: TabId) {
+    this.activeTab = tab;
+    for (const [id, button] of this.tabButtons) {
+      const selected = id === tab;
+      button.toggleClass("is-active", selected);
+      button.setAttribute("aria-selected", String(selected));
+    }
+    for (const [id, panel] of this.tabPanels) {
+      panel.toggleClass("is-hidden", id !== tab);
+    }
+  }
+
+  private updateClearButton() {
+    this.searchClear?.toggleClass("is-hidden", !this.searchInput.value);
+  }
+
+  private button(parent: HTMLElement, text: string, action: () => Promise<unknown>, icon?: string) {
+    const button = parent.createEl("button", { text: icon ? undefined : text, type: "button" });
+    if (icon) {
+      const glyph = button.createSpan({ cls: "course-wiki-btn-icon", attr: { "aria-hidden": "true" } });
+      setIcon(glyph, icon);
+      button.createSpan({ text });
+    }
     button.addEventListener("click", () => { void action().catch(error => { this.status.setText(errorMessage(error)); }); });
     return button;
   }
@@ -151,7 +250,7 @@ export class Sidebar extends ItemView {
     if (!text) { this.configKind = undefined; return; }
     this.configKind = kind;
     if (kind === "stdio" && missingStdioEntry(this.owner.settings.stdioEntry)) {
-      panel.createEl("p", { text: "Build with npm ci && npm run build, then set Stdio entry to the full path of dist/course-wiki-mcp.mjs in Course Wiki settings." });
+      panel.createEl("p", { cls: "course-wiki-muted", text: "Build with npm ci && npm run build, then set Stdio entry to the full path of dist/course-wiki-mcp.mjs in Evidence Wiki MCP settings." });
     }
     const header = panel.createDiv({ cls: "course-wiki-config-hint" });
     header.createSpan({ text: "Selected below — press Ctrl+C or Cmd+C to copy." });
@@ -169,7 +268,10 @@ export class Sidebar extends ItemView {
     area.select();
   }
 
-  focusSearch() { this.searchInput.focus(); }
+  focusSearch() {
+    this.selectTab("search");
+    this.searchInput.focus();
+  }
 
   followActiveCourse() {
     if (!this.events || this.events.signal.aborted) return;
@@ -184,13 +286,14 @@ export class Sidebar extends ItemView {
     if (!list || !this.activityPanel?.open) return;
     list.empty();
     if (!this.owner.activity.length) {
-      list.createEl("p", { text: "Waiting for the first tool call" });
+      list.createEl("p", { cls: "course-wiki-muted", text: "Waiting for the first tool call" });
       return;
     }
-    const rows = list.createEl("ol");
+    const rows = list.createEl("ol", { cls: "course-wiki-activity-list" });
     for (const entry of this.owner.activity) {
       const time = new Date(entry.completed).toLocaleTimeString();
-      rows.createEl("li", { text: `${time} · ${entry.tool} · ${entry.ok ? "OK" : "Failed"} · ${entry.duration} ms` });
+      const li = rows.createEl("li", { cls: "course-wiki-activity-row", text: `${time} · ${entry.tool} · ${entry.ok ? "OK" : "Failed"} · ${entry.duration} ms` });
+      li.toggleClass("is-failed", !entry.ok);
     }
   }
 
@@ -204,52 +307,83 @@ export class Sidebar extends ItemView {
     this.contextPath = path;
     this.contextGroups.clear();
     this.context.empty();
-    if (!info) return;
+    let hasStale = false;
+    if (!info) {
+      this.noteTabBadge?.toggleClass("is-hidden", true);
+      const empty = this.context.createDiv({ cls: "course-wiki-empty" });
+      empty.createDiv({ cls: "course-wiki-empty-title", text: "No active course note" });
+      empty.createDiv({ cls: "course-wiki-muted", text: "Open a note inside an indexed course folder to inspect its citations, coverage, and tables." });
+      return;
+    }
     const card = this.context.createDiv({ cls: "course-wiki-panel course-wiki-note" });
-    card.createEl("h3", { text: "This note" });
-    card.createDiv({ text: info.path });
+    const head = card.createDiv({ cls: "course-wiki-card-head" });
+    head.createEl("h3", { text: basename(info.path) });
+    head.createSpan({ cls: `course-wiki-pill ${statusTone(info.role === "wiki" ? "linked" : "muted")}`, text: info.role });
+    card.createDiv({ cls: "course-wiki-path", text: info.path });
+
     const group = (label: string, count: number) => {
-      const details = card.createEl("details");
+      const details = card.createEl("details", { cls: "course-wiki-group" });
       details.createEl("summary", { text: `${label} (${count})` });
       details.open = expanded.get(label) ?? count <= 3;
       this.contextGroups.set(label, details);
-      return details.createEl("ul");
+      return details.createEl("ul", { cls: "course-wiki-list" });
     };
-    if (info.stateError) card.createEl("p", { text: "Citation state is unavailable. Check the course health report." });
+    if (info.stateError) card.createEl("p", { cls: "course-wiki-alert", text: "Citation state is unavailable. Check the course health report." });
     if (info.role === "wiki") {
-      if (!info.sources.length && !info.stateError) card.createEl("p", { text: "No registered sources" });
+      if (!info.sources.length && !info.stateError) card.createEl("p", { cls: "course-wiki-muted", text: "No registered sources" });
       if (info.sources.length) {
+        hasStale = info.sources.some(source => source.status === "stale" || source.status === "missing");
         const list = group("Registered sources", info.sources.length);
         for (const source of info.sources) {
           const row = list.createEl("li");
           const label = `${source.path} · ${source.status}`;
           const location = source.location ?? source.latest;
-          if (location) this.button(row, label, () => this.owner.jump(source.path, location));
-          else row.setText(label);
+          if (location) {
+            const btn = this.button(row, label, () => this.owner.jump(source.path, location));
+            btn.addClass("course-wiki-list-row");
+            btn.addClass(statusTone(source.status));
+            btn.title = source.path;
+          } else {
+            row.setText(label);
+            row.addClass("course-wiki-list-static");
+            row.addClass(statusTone(source.status));
+          }
         }
       }
     } else {
       const report = this.health.get(info.course);
       if (report && info.role !== "map" && !info.stateError) {
         const labels = [
-          ["verified_sources", "Verified"], ["stale_sources", "Stale citation"], ["linked_only_sources", "Linked only"],
-          ["unreachable_sources", "Only cited by unreachable pages"], ["uncovered_sources", "Uncovered"],
+          ["verified_sources", "Verified", "verified"],
+          ["stale_sources", "Stale citation", "stale"],
+          ["linked_only_sources", "Linked only", "linked"],
+          ["unreachable_sources", "Only cited by unreachable pages", "stale"],
+          ["uncovered_sources", "Uncovered", "muted"],
         ] as const;
         const coverage = labels.find(([key]) => report[key].includes(info.path));
-        if (coverage) card.createDiv({ text: `Coverage · ${coverage[1]}` });
+        if (coverage) {
+          if (coverage[2] === "stale") hasStale = true;
+          card.createDiv({ cls: `course-wiki-pill course-wiki-coverage-pill ${statusTone(coverage[2])}`, text: `Coverage · ${coverage[1]}` });
+        }
       }
       if (info.citingPages.length) {
         const list = group("Cited by", info.citingPages.length);
-        for (const page of info.citingPages) this.button(list.createEl("li"), page, () => this.owner.openNote(page));
+        for (const page of info.citingPages) {
+          const btn = this.button(list.createEl("li"), page, () => this.owner.openNote(page));
+          btn.addClass("course-wiki-list-row");
+          btn.title = page;
+        }
       }
     }
     if (info.tables.length) {
       const list = group("Tables", info.tables.length);
       for (const table of info.tables) {
         const label = `${table.index}. ${table.title} · lines ${table.location.line_start}–${table.location.line_end}`;
-        this.button(list.createEl("li"), label, () => this.owner.jump(info.path, table.location));
+        const btn = this.button(list.createEl("li"), label, () => this.owner.jump(info.path, table.location));
+        btn.addClass("course-wiki-list-row");
       }
     }
+    this.noteTabBadge?.toggleClass("is-hidden", !hasStale);
   }
 
   private filterCourse() {
@@ -300,23 +434,35 @@ export class Sidebar extends ItemView {
     try {
       const input: SearchInput = { query, role: (this.searchScope.value || undefined) as SearchInput["role"], course: this.filterCourse(), tag: this.searchTag.value || undefined, limit: 12 };
       const hits = this.owner.wiki.search(input);
-      if (!hits.length) this.results.createEl("p", { text: "No matches" });
+      if (!hits.length) {
+        this.results.createEl("p", { cls: "course-wiki-muted course-wiki-empty-inline", text: "No matches" });
+        return;
+      }
       for (const [index, hit] of hits.entries()) {
         const item = this.results.createDiv({ cls: "course-wiki-result" });
         const link = this.button(item, basename(hit.path), () => this.owner.jump(hit.path, hit, input));
         this.hitButtons.push(link);
         link.addEventListener("keydown", event => this.navigateResults(event, index));
         link.addClass("course-wiki-hit");
-        link.createSpan({ text: `${hit.course} · ${hit.role} · line ${hit.line_start}${hit.heading ? ` · ${hit.heading}` : ""}${hit.freshness === "stale" ? " · stale" : ""}` });
+        link.createSpan({
+          cls: "course-wiki-hit-meta",
+          text: `${hit.course} · ${hit.role} · line ${hit.line_start}${hit.heading ? ` · ${hit.heading}` : ""}${hit.freshness === "stale" ? " · stale" : ""}`,
+        });
         this.highlight(link.createSpan({ cls: "course-wiki-excerpt" }), hit);
         for (const source of hit.cited_sources ?? []) {
           const label = `${basename(source.path)} · ${source.status === "stale" ? "Open current source (changed)" : source.status}`;
           const location = source.location ?? source.latest;
-          if (location) this.button(item, label, () => this.owner.jump(source.path, location)).addClass("course-wiki-source");
-          else item.createDiv({ text: label });
+          if (location) {
+            const btn = this.button(item, label, () => this.owner.jump(source.path, location));
+            btn.addClass("course-wiki-source");
+            btn.addClass(statusTone(source.status));
+            btn.title = source.path;
+          } else {
+            item.createDiv({ cls: `course-wiki-source-static ${statusTone(source.status)}`, text: label });
+          }
         }
       }
-    } catch (error) { this.results.createEl("p", { text: errorMessage(error) }); }
+    } catch (error) { this.results.createEl("p", { cls: "course-wiki-alert", text: errorMessage(error) }); }
   }
 
   private highlight(parent: HTMLElement, hit: SearchHit) {
@@ -341,6 +487,12 @@ export class Sidebar extends ItemView {
     const url = this.owner.mcpUrl;
     if (this.toggle && this.restart) {
       this.status.setText(this.owner.mcpError || (url ? `MCP · ${url}` : "MCP stopped"));
+      this.statusDot?.toggleClass("is-online", Boolean(url && !this.owner.mcpError));
+      this.statusDot?.toggleClass("is-stopped", !url && !this.owner.mcpError);
+      this.statusDot?.toggleClass("is-error", Boolean(this.owner.mcpError));
+      this.modeBadge?.setText(this.owner.settings.allowMcpWrite ? "Wiki write" : "Read-only");
+      this.modeBadge?.toggleClass("is-info", this.owner.settings.allowMcpWrite);
+      this.modeBadge?.toggleClass("is-muted", !this.owner.settings.allowMcpWrite);
       this.toggle.setText(url ? "Stop MCP" : "Start MCP");
       this.restart.disabled = !url;
     }
@@ -371,17 +523,51 @@ export class Sidebar extends ItemView {
       }
       if (signal?.aborted) return;
       const health = this.owner.wiki.courseIds().flatMap(course => this.health.get(course) ?? []);
+      if (this.coursesTabBadge) {
+        this.coursesTabBadge.setText(String(health.length));
+        this.coursesTabBadge.toggleClass("is-hidden", !health.length);
+      }
       this.renderContext();
       this.courses.empty();
       if (!health.length) {
-        this.courses.createEl("p", { text: "No courses indexed" });
-        this.button(this.courses, "Configure course folders", async () => { this.owner.openSettings(); });
+        const empty = this.courses.createDiv({ cls: "course-wiki-empty" });
+        empty.createEl("p", { text: "No courses indexed" });
+        this.button(empty, "Configure course folders", async () => { this.owner.openSettings(); }).addClass("mod-cta");
       }
       for (const item of health) {
-        const card = this.courses.createDiv({ cls: "course-wiki-panel" });
-        card.createEl("h4", { text: item.display_name });
-        card.createDiv({ text: `${item.notes} notes · ${item.concept_pages} concepts` });
-        card.createDiv({ text: `${item.uncovered_sources.length} uncovered · ${item.source_changed.length} source changes · ${item.page_edited.length} edited pages · ${item.broken_links.length} broken links` });
+        const card = this.courses.createDiv({ cls: "course-wiki-panel course-wiki-course-card" });
+        const head = card.createDiv({ cls: "course-wiki-card-head" });
+        head.createEl("h4", { text: item.display_name });
+        head.createSpan({ cls: "course-wiki-muted course-wiki-meta-right", text: `${item.notes} notes · ${item.concept_pages} concepts` });
+
+        const totalSources = item.verified_sources.length + item.stale_sources.length +
+          item.linked_only_sources.length + item.unreachable_sources.length + item.uncovered_sources.length;
+        if (totalSources > 0) {
+          const progressRow = card.createDiv({ cls: "course-wiki-progress-row" });
+          const pct = Math.round((item.verified_sources.length / totalSources) * 100);
+          progressRow.createSpan({ cls: "course-wiki-muted", text: `Verified ${item.verified_sources.length} / ${totalSources} (${pct}%)` });
+          progressRow.createEl("progress", {
+            cls: "course-wiki-progress",
+            attr: { max: String(totalSources), value: String(item.verified_sources.length), "aria-label": `${item.display_name} verified coverage` },
+          });
+        }
+
+        const metrics = card.createDiv({ cls: "course-wiki-badges" });
+        const badges: [number, string, string][] = [
+          [item.uncovered_sources.length, "uncovered", "is-muted"],
+          [item.source_changed.length, "source changes", "is-warn"],
+          [item.page_edited.length, "edited pages", "is-info"],
+          [item.broken_links.length, "broken links", "is-danger"],
+        ];
+        const shown = badges.filter(([count]) => count > 0);
+        if (!shown.length && totalSources > 0) {
+          metrics.createSpan({ cls: "course-wiki-pill is-ok", text: "All clear" });
+        } else {
+          for (const [count, label, tone] of shown) {
+            metrics.createSpan({ cls: `course-wiki-pill ${tone}`, text: `${count} ${label}` });
+          }
+        }
+
         const actions = card.createDiv({ cls: "course-wiki-actions" });
         this.button(actions, "Check wiki", () => this.owner.verify(item.course));
         for (const [label, path] of [["Open Index", item.index_path], ["Open Coverage", item.coverage_path]] as const) {
@@ -393,35 +579,54 @@ export class Sidebar extends ItemView {
         const ready = compilerReady(this.owner.settings.llm);
         const compile = this.button(actions, compiling ? "Compiling…" : ready ? "Compile changes" : "Configure BYOK to compile", () => this.owner.compile(item.course));
         compile.disabled = compiling;
+        if (ready && !compiling) compile.addClass("mod-cta");
       }
       this.updateFilters();
       this.search();
     } catch (error) {
       if (!signal?.aborted) {
         this.courses.empty();
-        this.courses.createEl("p", { text: errorMessage(error) });
+        this.courses.createEl("p", { cls: "course-wiki-alert", text: errorMessage(error) });
       }
     }
   }
 
   showReport(report: Report) {
+    this.selectTab("courses");
     this.report.empty();
-    this.report.createEl("h3", { text: report.display_name });
-    if (report.state_error) this.report.createEl("p", { text: report.state_error });
-    if (!report.index_path) this.report.createEl("p", { text: "Wiki Index is missing" });
+    const card = this.report.createDiv({ cls: "course-wiki-panel course-wiki-report-card" });
+    const head = card.createDiv({ cls: "course-wiki-card-head" });
+    head.createEl("h3", { text: report.display_name });
+    this.button(head, "Close", () => { this.report.empty(); return Promise.resolve(); });
+    if (report.state_error) card.createEl("p", { cls: "course-wiki-alert", text: report.state_error });
+    if (!report.index_path) card.createEl("p", { cls: "course-wiki-muted", text: "Wiki Index is missing" });
     const noteLinks = (paths: string[]) => paths.map(path => ({ path, line: undefined, label: path }));
-    const sections: [string, { path: string; line?: number; label: string }[]][] = [
-      ["Broken links", report.broken_links.map(link => ({ path: link.source, line: link.line, label: `${link.source}:${link.line} · ${link.target}` }))],
-      ["Orphan concepts", noteLinks(report.orphan_pages)], ["Pages with changed sources", noteLinks(report.source_changed)], ["Manually edited pages", noteLinks(report.page_edited)],
-      ["Stale sources", noteLinks(report.stale_sources)], ["Linked-only sources", noteLinks(report.linked_only_sources)],
-      ["Unreachable sources", noteLinks(report.unreachable_sources)], ["Uncovered sources", noteLinks(report.uncovered_sources)],
+    const sections: [string, string, { path: string; line?: number; label: string }[]][] = [
+      ["Broken links", "is-danger", report.broken_links.map(link => ({ path: link.source, line: link.line, label: `${link.source}:${link.line} · ${link.target}` }))],
+      ["Orphan concepts", "is-warn", noteLinks(report.orphan_pages)],
+      ["Pages with changed sources", "is-warn", noteLinks(report.source_changed)],
+      ["Manually edited pages", "is-info", noteLinks(report.page_edited)],
+      ["Stale sources", "is-warn", noteLinks(report.stale_sources)],
+      ["Linked-only sources", "is-info", noteLinks(report.linked_only_sources)],
+      ["Unreachable sources", "is-warn", noteLinks(report.unreachable_sources)],
+      ["Uncovered sources", "is-muted", noteLinks(report.uncovered_sources)],
     ];
-    for (const [title, paths] of sections) {
-      const details = this.report.createEl("details");
-      details.createEl("summary", { text: `${title} (${paths.length})` });
-      if (paths.length) {
-        const list = details.createEl("ul");
-        for (const { path, line, label } of paths) this.button(list.createEl("li"), label, () => this.owner.openNote(path, line));
+    const nonEmpty = sections.filter(([, , items]) => items.length > 0);
+    if (!nonEmpty.length && !report.state_error && report.index_path) {
+      card.createDiv({ cls: "course-wiki-pill is-ok", text: "All checks passed" });
+      return;
+    }
+    for (const [title, tone, paths] of nonEmpty) {
+      const details = card.createEl("details", { cls: "course-wiki-group" });
+      details.open = tone === "is-danger" || paths.length <= 5;
+      const summary = details.createEl("summary");
+      summary.createSpan({ text: title });
+      summary.createSpan({ cls: `course-wiki-pill ${tone}`, text: String(paths.length) });
+      const list = details.createEl("ul", { cls: "course-wiki-list" });
+      for (const { path, line, label } of paths) {
+        const btn = this.button(list.createEl("li"), label, () => this.owner.openNote(path, line));
+        btn.addClass("course-wiki-list-row");
+        btn.title = path;
       }
     }
   }

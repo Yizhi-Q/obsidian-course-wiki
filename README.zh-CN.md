@@ -1,14 +1,14 @@
-# Course Wiki
+# Evidence Wiki MCP
 
 [English](README.md) | 简体中文
 
-Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过侧边栏检索讲义、实验、复习笔记和课程 Wiki 页面，并直接跳转到原始 Markdown 的对应行号；同一套本地索引也会通过 Model Context Protocol（MCP）开放给外部大模型助手，让客户端能够按精确行号回读原文证据，并获取完整的 Markdown 表格。
+**Evidence Wiki MCP** *（原名 Course Wiki，插件 ID 保持 `course-wiki`）* 用于在 Obsidian 本地索引你的笔记与课程材料，核验精确行号证据与完整 Markdown 表格，并通过 Model Context Protocol（MCP）开放给外部大模型助手。通过三分区侧边栏（**Search**、**This note**、**Courses**）即可快速定位原文行号，或直接接入 T3 Code、Claude Code、Codex、Antigravity 与 Claude Desktop。
 
-默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中点击 **Browse folders**，逐层输入关键词筛选文件夹，进入目标目录后选择 **Use this folder**。可以重复添加课程，也可以每行粘贴一个 Vault 相对路径。核对预览后点击 **Apply course folders** 生效。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、文件名和 frontmatter 自动分类笔记角色，用正文标题定位章节，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
+默认将含 Markdown 笔记的顶层目录识别为课程或知识根目录。可在 **Settings → Evidence Wiki MCP → Course folders** 中点击 **Browse folders**，逐层输入关键词筛选文件夹，进入目标目录后选择 **Use this folder**。可以重复添加目录，也可以每行粘贴一个 Vault 相对路径。核对预览后点击 **Apply course folders** 生效。实时预览会显示名称、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的根目录，每个目录写入自己的 `<root>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、文件名和 frontmatter 自动分类笔记角色，用正文标题定位章节，并在原文发生变动时标记过期证据。在命令面板中打开 **Evidence Wiki MCP: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看当前笔记证据与覆盖率进度条；在桌面端，顶部折叠状态条还提供 MCP 连通自检、最近工具调用日志和客户端配置。
 
-用 **Course Wiki: Focus course search** 直接聚焦搜索。默认跟随当前笔记所在课程，可切换到任意课程或 **All courses**，再按 Wiki、Lecture、Quiz、Lab、Revision、Table 和 Frontmatter Tag 筛选。结果展示章节和高亮命中词，支持方向键与 Enter。点击时会核对文件版本，必要时重新定位。Wiki 命中可直达核对来源，过期引用会提供最新原文入口。课程卡片提供 **Open Index** 和 **Open Coverage**，体检报告中的路径可直接打开。
+**Search** 标签页默认跟随当前笔记所在目录，可切换到任意目录或 **All courses**，再按 Wiki、Lecture、Quiz、Lab、Revision、Table 和 Frontmatter Tag 筛选。用 **Evidence Wiki MCP: Focus course search** 直接聚焦搜索。结果展示章节和高亮命中词，支持方向键与 Enter。点击时会核对文件版本，必要时重新定位。Wiki 命中可直达核对来源，过期引用会提供最新原文入口。**Courses** 标签页中，每张卡片展示覆盖率进度条、语义化状态徽章、**Open Index** 和 **Open Coverage** 快捷入口，以及自动隐藏空分组的可点击体检报告。
 
-### 用 1.1 侧栏阅读当前笔记
+### 在 This note 标签页阅读当前笔记
 
 打开讲义，在 **This note** 中查看与课程体检一致的覆盖状态。点 **Cited by** 下的页面可查看登记过这篇讲义的 Wiki 引用。点 **Tables** 下的表格可在编辑器中选中含表头的整张原表。如果列表显示后原文有改动，列表会刷新，请再选一次表格。
 
@@ -43,14 +43,14 @@ MCP 客户端可区分 `source_changed` 和 `page_edited`。更新已有页面�
 ### 通过 Obsidian 社区插件市场安装（推荐）
 
 1. 在 Obsidian 中打开 **Settings → Community plugins**（如开启了安全模式请先关闭）。
-2. 点击 **Browse**，搜索 **Course Wiki** 并点击 **Install**。
-3. 安装完成后启用 **Course Wiki**。
+2. 点击 **Browse**，搜索 **Evidence Wiki MCP** 并点击 **Install**。
+3. 安装完成后启用 **Evidence Wiki MCP**。
 
-也可以直接通过链接在 Obsidian 中打开插件页：[obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki)。
+也可以直接通过链接在 Obsidian 中打开插件页：[obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki)。已安装的 `Course Wiki` 用户可直接无缝升级，保留全部设置与 MCP 配置。
 
 ### 手动安装
 
-从 [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases) 下载 `main.js`、`manifest.json` 和 `styles.css`，放到 Vault 的 Obsidian 配置目录（默认为 `.obsidian`）下的 `plugins/course-wiki/` 中。重载 Obsidian 后，在 **Settings → Community plugins** 中启用 **Course Wiki**。
+从 [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases) 下载 `main.js`、`manifest.json` 和 `styles.css`，放到 Vault 的 Obsidian 配置目录（默认为 `.obsidian`）下的 `plugins/course-wiki/` 中。重载 Obsidian 后，在 **Settings → Community plugins** 中启用 **Evidence Wiki MCP**。
 
 ### 从源码构建
 

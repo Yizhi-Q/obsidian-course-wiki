@@ -98,8 +98,10 @@ type FixtureEvent = { key: string; preventDefault(): void };
 
 class Element {
   readonly children: Element[] = [];
+  readonly classes = new Set<string>();
   value = "";
   text: string;
+  title = "";
   selected = false;
   open = false;
   disabled = false;
@@ -109,9 +111,12 @@ class Element {
   constructor(readonly tag = "div", readonly options: ElementOptions = {}) {
     this.text = options.text ?? "";
     this.value = options.value ?? "";
+    for (const name of (options.cls ?? "").split(/\s+/).filter(Boolean)) this.classes.add(name);
   }
   empty() { this.children.length = 0; }
-  addClass() {}
+  addClass(...names: string[]) { for (const name of names) for (const part of name.split(/\s+/).filter(Boolean)) this.classes.add(part); }
+  toggleClass(name: string, enabled: boolean) { if (enabled) this.classes.add(name); else this.classes.delete(name); }
+  hasClass(name: string) { return this.classes.has(name); }
   setAttribute() {}
   focus() { this.focused = true; }
   click() { if (!this.disabled) this.dispatch("click"); }
@@ -352,6 +357,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   const obsidian = {
     FuzzySuggestModal,
     ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder,
+    setIcon() {},
     Platform: { isDesktop: desktop, isDesktopApp: desktop, isWin: false },
     requestUrl: async ({ url, method, body, headers }: { url: string; method: string; body: string; headers: Record<string, string> }) => {
       assert.equal(url, "https://example.invalid/v1/chat/completions");
@@ -846,4 +852,60 @@ void test("overlapping multiline literals retain all physical CRLF line offsets"
   await wiki.refresh();
   const hits = wiki.search({ query: "A\r\nA", mode: "exact", path: lecture, limit: 100 });
   assert.deepEqual(hits.map(hit => [hit.line_start, hit.line_end]), Array.from({ length: 44 }, (_, i) => [i + 2, i + 3]));
+});
+
+void test("tabbed Evidence Wiki MCP UI switches tabs, clears search, shows coverage progress, and hides empty report sections", async () => {
+  const app = fixtureApp(true);
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    await plugin.wiki.writePage("DEMO101", "Vision.md", "# Vision", [lecture, lab]);
+    await plugin.wiki.writePage("DEMO101", "00 - DEMO101 Wiki Index.md", "[[Vision]]");
+    await plugin.openSidebar();
+    const view = app.sidebar.view!;
+    assert.equal((view as unknown as { getDisplayText(): string }).getDisplayText(), "Evidence Wiki MCP");
+    const root = view.contentEl;
+    const tabs = root.descendants().filter(el => el.options.attr?.role === "tab");
+    const panels = root.descendants().filter(el => el.options.attr?.role === "tabpanel");
+    assert.equal(tabs.length, 3);
+    assert.equal(panels.length, 3);
+    assert.equal(panels[0].hasClass("is-hidden"), false);
+    assert.equal(panels[1].hasClass("is-hidden"), true);
+    assert.equal(panels[2].hasClass("is-hidden"), true);
+
+    const input = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search course notes")!;
+    const clearBtn = root.descendants().find(el => el.options.attr?.["aria-label"] === "Clear search")!;
+    assert.equal(clearBtn.hasClass("is-hidden"), true);
+    input.value = "CNN";
+    input.dispatch("input");
+    app.flushTimers();
+    assert.equal(clearBtn.hasClass("is-hidden"), false);
+    clearBtn.click();
+    assert.equal(input.value, "");
+    assert.equal(clearBtn.hasClass("is-hidden"), true);
+
+    tabs[1].click();
+    assert.equal(panels[1].hasClass("is-hidden"), false);
+    assert.equal(panels[0].hasClass("is-hidden"), true);
+
+    await plugin.verify("DEMO101");
+    assert.equal(panels[2].hasClass("is-hidden"), false);
+    const progress = panels[2].descendants().find(el => el.tag === "progress");
+    assert.ok(progress);
+    assert.equal(progress.options.attr?.value, "2");
+    assert.equal(progress.options.attr?.max, "2");
+    assert.ok(panels[2].descendants().some(el => el.text === "All clear"));
+    assert.ok(panels[2].descendants().some(el => el.text === "All checks passed"));
+    assert.equal(panels[2].descendants().some(el => el.tag === "details"), false);
+
+    app.commandActions.get("focus-course-search")?.();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(panels[0].hasClass("is-hidden"), false);
+    assert.equal(input.focused, true);
+  } finally {
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
+    plugin.onunload();
+  }
 });

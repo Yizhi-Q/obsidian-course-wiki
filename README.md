@@ -1,14 +1,14 @@
-# Course Wiki
+# Evidence Wiki MCP
 
 English | [简体中文](README.zh-CN.md)
 
-Course Wiki indexes course notes in Obsidian. Use the sidebar to search lectures, labs, revision notes, and wiki pages, then jump to the matching lines in the original Markdown. The same local index is available to assistants through the Model Context Protocol (MCP). Clients can read source evidence with line numbers and retrieve complete Markdown tables.
+**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes Markdown notes in Obsidian, verifies line-level evidence and complete tables, and exposes the same local index through the Model Context Protocol (MCP). Use the tabbed sidebar (**Search**, **This note**, **Courses**) to jump straight to exact lines in original Markdown or connect desktop assistants such as T3 Code, Claude Code, Codex, Antigravity, and Claude Desktop.
 
-By default, each top-level folder containing Markdown is a course. In **Settings → Course Wiki → Course folders**, click **Browse folders**. Type to filter the folders at each level, open a folder, and choose **Use this folder**. Repeat to add another course, or paste one vault-relative path per line. Review the preview and click **Apply course folders**. The preview shows each course name, path, note count and Wiki output folder. When you set course folders, only those roots are indexed. Each course writes to its own `<courseRoot>/Wiki/` folder. Clear the list to restore automatic discovery. The index uses paths, filenames, and frontmatter to classify notes, uses headings for section location, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, and review course health. On desktop, the sidebar also offers MCP configuration.
+By default, each top-level folder containing Markdown is a course or workspace root. In **Settings → Evidence Wiki MCP → Course folders**, click **Browse folders**. Type to filter the folders at each level, open a folder, and choose **Use this folder**. Repeat to add another folder, or paste one vault-relative path per line. Review the preview and click **Apply course folders**. The preview shows each name, path, note count and Wiki output folder. When you set folders, only those roots are indexed. Each root writes to its own `<root>/Wiki/` folder. Clear the list to restore automatic discovery. The index uses paths, filenames, and frontmatter to classify notes, uses headings for section location, and flags evidence when its source changes. Open **Evidence Wiki MCP: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, inspect active-note evidence, and review coverage progress bars. On desktop, the collapsible MCP header also offers connection testing, recent tool activity, and client configuration.
 
-The sidebar follows the active note's course by default. Choose any course or **All courses**, then narrow by Wiki, Lecture, Quiz, Lab, Revision, Table, or frontmatter tag. Use **Course Wiki: Focus course search** from the command palette or assign it a hotkey. Results show headings and highlight matching terms. Use the arrow keys and Enter to jump. Course Wiki checks the source version before opening a result and refreshes moved matches. Wiki hits link directly to registered evidence, including the latest original for stale citations. Course cards open the Index and Coverage pages, and paths in the health report are clickable.
+The **Search** tab follows the active note's folder by default. Choose any folder or **All courses**, then narrow by Wiki, Lecture, Quiz, Lab, Revision, Table, or frontmatter tag. Use **Evidence Wiki MCP: Focus course search** from the command palette or assign it a hotkey. Results show headings and highlight matching terms. Use the arrow keys and Enter to jump. Evidence Wiki MCP checks the source version before opening a result and refreshes moved matches. Wiki hits link directly to registered evidence, including the latest original for stale citations. In the **Courses** tab, cards show verified coverage progress bars, semantic status badges, **Open Index** and **Open Coverage** shortcuts, and clickable health reports that hide empty sections.
 
-### Read a note with the 1.1 sidebar
+### Read a note in the This note tab
 
 Open a lecture and look under **This note**. The coverage label uses the same rules as the course health report. **Cited by** opens Wiki pages with a registered citation to the note. **Tables** selects the full table in the source editor, including its header. If the file changed since the list was drawn, choose the table again after the list refreshes.
 
@@ -43,14 +43,14 @@ Requires Obsidian 1.8.0 or newer on a supported platform.
 ### Community plugins (recommended)
 
 1. Open **Settings → Community plugins** in Obsidian (turn off Restricted mode if needed).
-2. Click **Browse**, search for **Course Wiki**, and select **Install**.
-3. Enable **Course Wiki**.
+2. Click **Browse**, search for **Evidence Wiki MCP**, and select **Install**.
+3. Enable **Evidence Wiki MCP**.
 
-You can also open the listing directly via [obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki).
+You can also open the listing directly via [obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki). Existing `Course Wiki` installations update seamlessly with all settings and MCP configs preserved.
 
 ### Manual installation
 
-Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases). Place them in the `plugins/course-wiki/` folder inside your vault's Obsidian configuration folder (`.obsidian` by default). Reload Obsidian and enable **Course Wiki** under **Settings → Community plugins**.
+Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases). Place them in the `plugins/course-wiki/` folder inside your vault's Obsidian configuration folder (`.obsidian` by default). Reload Obsidian and enable **Evidence Wiki MCP** under **Settings → Community plugins**.
 
 ### Build from source
 
