@@ -3,6 +3,7 @@
 **Turn your Obsidian vault into a verifiable, line-cited knowledge base for AI assistants — with zero cloud sync and zero Node.js setup.**
 
 [![Obsidian Community Plugin](https://img.shields.io/badge/Obsidian-Community%20Plugin-7C3AED?logo=obsidian&logoColor=white)](obsidian://show-plugin?id=course-wiki)
+[![Glama MCP Directory](https://img.shields.io/badge/MCP-Glama%20Directory-4F46E5)](https://glama.ai/mcp/servers/Yizhi-Q/obsidian-course-wiki)
 [![GitHub Release](https://img.shields.io/github/v/release/Yizhi-Q/obsidian-course-wiki?color=blue)](https://github.com/Yizhi-Q/obsidian-course-wiki/releases)
 [![CI](https://github.com/Yizhi-Q/obsidian-course-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/Yizhi-Q/obsidian-course-wiki/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
