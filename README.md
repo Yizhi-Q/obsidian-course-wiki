@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Course Wiki indexes course notes in Obsidian. Use the sidebar to search lectures, labs, revision notes, and wiki pages, then jump to the matching lines in the original Markdown. The same local index is available to assistants through the Model Context Protocol (MCP). Clients can read source evidence with line numbers and retrieve complete Markdown tables.
 
-By default, each top-level folder containing Markdown is a course. In **Settings → Course Wiki → Course folders**, enter one Vault-relative path per line, such as `Courses/CS101` or `2026/CS101`, then click **Apply course folders**. The preview shows each course name, path, note count and Wiki output folder. When you set course folders, only those roots are indexed. Each course writes to its own `<courseRoot>/Wiki/` folder. Clear the list to restore automatic discovery. The index uses paths, headings, and frontmatter to classify notes, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, and review course health. On desktop, the sidebar also offers MCP configuration.
+By default, each top-level folder containing Markdown is a course. In **Settings → Course Wiki → Course folders**, enter one Vault-relative path per line, such as `Courses/CS101` or `2026/CS101`, then click **Apply course folders**. The preview shows each course name, path, note count and Wiki output folder. When you set course folders, only those roots are indexed. Each course writes to its own `<courseRoot>/Wiki/` folder. Clear the list to restore automatic discovery. The index uses paths, filenames, and frontmatter to classify notes, uses headings for section location, and flags evidence when its source changes. Open **Course Wiki: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, and review course health. On desktop, the sidebar also offers MCP configuration.
 
 The **1.0.0** sidebar follows the active note's course by default. Choose any course or **All courses**, then narrow by Wiki, Lecture, Quiz, Lab, Revision, Table, or frontmatter tag. Use **Course Wiki: Focus course search** from the command palette or assign it a hotkey. Results show headings and highlight matching terms. Use the arrow keys and Enter to jump. Course Wiki checks the source version before opening a result and refreshes moved matches. Wiki hits link directly to registered evidence, including the latest original for stale citations. Course cards open the Index and Coverage pages, and paths in the health report are clickable.
 
@@ -103,7 +103,10 @@ claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mj
 codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
 ```
 
-The MCP server exposes eight tools for listing courses, searching, reading evidence and tables, finding related notes, scanning changes, writing wiki pages, and running health checks. The included [course-wiki skill](skill/course-wiki/SKILL.md) provides an evidence-first workflow for compatible clients.
+The MCP server exposes eight tools for listing courses, searching, reading evidence and tables, finding related notes, scanning changes, writing wiki pages, and running health checks. Two companion skills are included for compatible clients:
+
+- [course-wiki](skill/course-wiki/SKILL.md): evidence-first course queries, complete table reads, and authorized Wiki compilation through Course Wiki MCP.
+- [course-wiki-organizer](skill/course-wiki-organizer/SKILL.md): read-only by default Vault audit and user-confirmed source-note organization (course roots, exclusions, Properties, headings, simple tables, and plan-only move/rename checklists). Uses the client's local file access on the user-approved Vault scope without requiring MCP, **Allow MCP writes**, or BYOK; with Course Wiki MCP alone, it can still audit indexed courses and recommend settings.
 
 ## Evidence and table pagination
 

@@ -4,7 +4,7 @@
 
 Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过侧边栏检索讲义、实验、复习笔记和课程 Wiki 页面，并直接跳转到原始 Markdown 的对应行号；同一套本地索引也会通过 Model Context Protocol（MCP）开放给外部大模型助手，让客户端能够按精确行号回读原文证据，并获取完整的 Markdown 表格。
 
-默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中每行输入一个 Vault 相对路径，例如 `Courses/CS101` 或 `2026/CS101`，再点击 **Apply course folders**。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、标题层级和 frontmatter 自动分类笔记角色，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
+默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中每行输入一个 Vault 相对路径，例如 `Courses/CS101` 或 `2026/CS101`，再点击 **Apply course folders**。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、文件名和 frontmatter 自动分类笔记角色，用正文标题定位章节，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
 
 **1.0.0** 将侧栏升级为课程工作台。用 **Course Wiki: Focus course search** 直接聚焦搜索。默认跟随当前笔记所在课程，可切换到任意课程或 **All courses**，再按 Wiki、Lecture、Quiz、Lab、Revision、Table 和 Frontmatter Tag 筛选。结果展示章节和高亮命中词，支持方向键与 Enter。点击时会核对文件版本，必要时重新定位。Wiki 命中可直达核对来源，过期引用会提供最新原文入口。课程卡片提供 **Open Index** 和 **Open Coverage**，体检报告中的路径可直接打开。
 
@@ -103,7 +103,10 @@ claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mj
 codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
 ```
 
-MCP 服务共提供 8 个工具：列出课程、检索笔记、读取原文证据与完整表格、查询关联双链、扫描增量变更、写入课程 Wiki 页面以及运行健康检查。仓库附带的 [course-wiki skill](skill/course-wiki/SKILL.md) 为兼容 Skill 的客户端提供了一套“证据优先”的编译与查询工作流。
+MCP 服务共提供 8 个工具：列出课程、检索笔记、读取原文证据与完整表格、查询关联双链、扫描增量变更、写入课程 Wiki 页面以及运行健康检查。仓库为兼容 Skill 的客户端附带两套互补工作流：
+
+- [course-wiki](skill/course-wiki/SKILL.md)：通过 Course Wiki MCP 进行“证据优先”的课程检索、完整表格回读与授权 Wiki 编译。
+- [course-wiki-organizer](skill/course-wiki-organizer/SKILL.md)：默认只读的 Vault 审计与经用户确认的源笔记整理（课程根目录、排除项、Properties、标题层级、简单表格以及仅输出清单的移动/重命名计划）。依托客户端在用户授权 Vault 范围内的本地文件权限运行，不依赖 MCP，也无需开启 **Allow MCP writes** 或 BYOK；仅有 Course Wiki MCP 时仍可诊断已索引课程并给出设置建议。
 
 ## 证据和表格分页
 
