@@ -909,3 +909,44 @@ void test("tabbed Evidence Wiki MCP UI switches tabs, clears search, shows cover
     plugin.onunload();
   }
 });
+
+void test("Courses tab explains citation coverage and guides zero-wiki folders without affecting folders that already have wiki pages", async () => {
+  const app = fixtureApp(true);
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    await plugin.openSidebar();
+    const view = app.sidebar.view!;
+    const root = view.contentEl;
+    const panels = root.descendants().filter(el => el.options.attr?.role === "tabpanel");
+    const coursesPanel = panels[2];
+    assert.ok(coursesPanel.descendants().some(el => el.text.includes("Sources with current citations · 0 / 2 (0%)")));
+    assert.ok(coursesPanel.descendants().some(el => el.text.includes("A source counts when a Wiki page reachable from the index cites its current version.")));
+    assert.ok(coursesPanel.descendants().some(el => el.text.includes("Your notes are searchable now. Create your first Wiki page when you're ready.")));
+
+    const promptBtn = coursesPanel.descendants().find(el => el.tag === "button" && el.text === "First-compile prompt")!;
+    assert.ok(promptBtn);
+    promptBtn.click();
+    const promptArea = coursesPanel.descendants().find(el => el.tag === "textarea" && el.options.attr?.["aria-label"] === "First-compile prompt for DEMO101")!;
+    assert.ok(promptArea);
+    assert.equal(promptArea.focused, true);
+    assert.match(promptArea.value, /"DEMO101".*00 - DEMO101 Wiki Index\.md/);
+
+    const searchBtn = coursesPanel.descendants().find(el => el.tag === "button" && el.text === "Search this folder")!;
+    assert.ok(searchBtn);
+    searchBtn.click();
+    assert.equal(panels[0].hasClass("is-hidden"), false);
+    const searchInput = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search course notes")!;
+    assert.equal(searchInput.focused, true);
+
+    await plugin.wiki.writePage("DEMO101", "Draft.md", "# Handwritten Wiki Draft");
+    await (view as unknown as { refreshHealth(): Promise<void> }).refreshHealth();
+    assert.equal(coursesPanel.descendants().some(el => el.text.includes("Your notes are searchable now.")), false);
+    assert.ok(coursesPanel.descendants().some(el => el.text.includes("Sources with current citations · 0 / 2 (0%)")));
+  } finally {
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
+    plugin.onunload();
+  }
+});

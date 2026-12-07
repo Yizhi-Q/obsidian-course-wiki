@@ -1,6 +1,7 @@
 import { ItemView, setIcon, type WorkspaceLeaf } from "obsidian";
 import { mobileMcpNotice } from "./settings.ts";
 import { basename } from "../core/vault-path.ts";
+import { indexTitle } from "../core/vault-scanner.ts";
 import type CourseWikiPlugin from "./main.ts";
 import { compilerReady } from "../core/llm-compiler.ts";
 import type { CourseWiki } from "../core/course-wiki.ts";
@@ -269,6 +270,13 @@ export class Sidebar extends ItemView {
   }
 
   focusSearch() {
+    this.selectTab("search");
+    this.searchInput.focus();
+  }
+
+  private searchCourseRoot(course: string) {
+    this.courseSelection = `course:${course}`;
+    this.updateFilters();
     this.selectTab("search");
     this.searchInput.focus();
   }
@@ -545,11 +553,53 @@ export class Sidebar extends ItemView {
         if (totalSources > 0) {
           const progressRow = card.createDiv({ cls: "course-wiki-progress-row" });
           const pct = Math.round((item.verified_sources.length / totalSources) * 100);
-          progressRow.createSpan({ cls: "course-wiki-muted", text: `Verified ${item.verified_sources.length} / ${totalSources} (${pct}%)` });
+          progressRow.createSpan({ cls: "course-wiki-muted", text: `Sources with current citations · ${item.verified_sources.length} / ${totalSources} (${pct}%)` });
           progressRow.createEl("progress", {
             cls: "course-wiki-progress",
-            attr: { max: String(totalSources), value: String(item.verified_sources.length), "aria-label": `${item.display_name} verified coverage` },
+            attr: { max: String(totalSources), value: String(item.verified_sources.length), "aria-label": `${item.display_name} sources with current citations` },
           });
+          progressRow.createSpan({
+            cls: "course-wiki-helper",
+            text: "A source counts when a Wiki page reachable from the index cites its current version.",
+          });
+        }
+
+        if (item.wiki_pages === 0 && totalSources > 0) {
+          const guide = card.createDiv({ cls: "course-wiki-onboarding" });
+          guide.createEl("p", {
+            cls: "course-wiki-onboarding-text",
+            text: "Your notes are searchable now. Create your first Wiki page when you're ready.",
+          });
+          const guideActions = guide.createDiv({ cls: "course-wiki-actions" });
+          this.button(guideActions, "Search this folder", () => {
+            this.searchCourseRoot(item.course);
+            return Promise.resolve();
+          });
+          const promptBox = guide.createDiv({ cls: "course-wiki-config-panel is-hidden" });
+          const promptBtn = this.button(guideActions, "First-compile prompt", () => {
+            const opening = promptBox.hasClass("is-hidden");
+            promptBox.toggleClass("is-hidden", !opening);
+            if (!opening) { promptBox.empty(); return Promise.resolve(); }
+            promptBox.empty();
+            if (this.owner.desktopMcp && !this.owner.settings.allowMcpWrite) {
+              promptBox.createEl("p", {
+                cls: "course-wiki-helper",
+                text: "MCP is read-only right now — your assistant can draft pages first, or enable Allow MCP writes in settings.",
+              });
+            }
+            const hint = promptBox.createDiv({ cls: "course-wiki-config-hint" });
+            hint.createSpan({ text: "Selected below — press Ctrl+C or Cmd+C to copy." });
+            const area = promptBox.createEl("textarea", {
+              cls: "course-wiki-config course-wiki-prompt-box",
+              attr: { readonly: "true", rows: "4", "aria-label": `First-compile prompt for ${item.display_name}` },
+            });
+            const indexFile = `${indexTitle(item.course)}.md`;
+            area.value = `Using the course-wiki MCP tools, compile the source notes in ${JSON.stringify(item.course)} into ${item.course}/Wiki/. Start with wiki_scan_changes, read source notes and complete tables with wiki_read_evidence/wiki_read_table, create ${JSON.stringify(indexFile)} linking concept pages with registered cited_sources, then run wiki_verify.`;
+            area.focus();
+            area.select();
+            return Promise.resolve();
+          });
+          promptBtn.title = "Show a ready-to-copy prompt for your MCP assistant";
         }
 
         const metrics = card.createDiv({ cls: "course-wiki-badges" });

@@ -60,7 +60,7 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 
 ### 3. Try the included Demo Vault (optional)
 
-Want to test **Verified**, **Stale**, **Uncovered**, full-table jumps, bilingual/math search, and managed sections without touching your own notes? Open [`examples/demo-vault/`](examples/demo-vault) in Obsidian — see [`examples/README.md`](examples/README.md) for a 1-minute walkthrough.
+Want to see **which Wiki page needs review after an edit to `Lecture 2 - Regularization.md`** — while your handwritten study note stays untouched — plus full-table jumps and bilingual/math search? Open [`examples/demo-vault/`](examples/demo-vault) in Obsidian — see [`examples/README.md`](examples/README.md) for a 1-minute walkthrough.
 
 ---
 

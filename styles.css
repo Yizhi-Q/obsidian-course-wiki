@@ -97,6 +97,10 @@
 .course-wiki-courses { display: flex; flex-direction: column; gap: 8px; }
 .course-wiki-progress-row { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .course-wiki-progress { accent-color: var(--color-green); height: 6px; width: 100%; }
+.course-wiki-helper { color: var(--text-faint); font-size: 11px; line-height: 1.35; }
+.course-wiki-onboarding { background: var(--background-primary); border: 1px dashed var(--background-modifier-border); border-radius: var(--radius-s); margin-top: 8px; padding: 8px 10px; }
+.course-wiki-onboarding-text { color: var(--text-muted); font-size: var(--font-ui-smaller); margin: 0; }
+.course-wiki-prompt-box { min-height: 76px; }
 
 .course-wiki-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .course-wiki-actions > * { box-sizing: border-box; max-width: 100%; min-width: 0; }

@@ -332,3 +332,54 @@ void test("MCP exposes paged table JSON without duplicating large payloads and v
   const text = await readFile(join(data.root, "DEMO101/Wiki/Merged.md"), "utf8");
   assert.match(text, /section-start source-a -->\n## First lecture\n\nCondition from table C/);
 });
+
+void test("MCP tools advertise complete parameter descriptions, annotations, workflow instructions, and first-compile prompt", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const protocol = new Protocol(new CourseWiki(new NodeVaultStore(data.root)), () => false);
+  for (const version of ["2025-03-26", "2025-06-18", "2025-11-25"]) {
+    const init = await protocol.handle({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: version, capabilities: {}, clientInfo: { name: "test", version: "1.0" } },
+    }) as { result: { protocolVersion: string; instructions: string } };
+    assert.equal(init.result.protocolVersion, version);
+    assert.match(init.result.instructions, /wiki_list_courses.*wiki_search.*wiki_read_evidence/s);
+    assert.match(init.result.instructions, /wiki_scan_changes.*wiki_write_page.*wiki_verify/s);
+  }
+  const list = await protocol.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" }) as {
+    result: {
+      tools: {
+        name: string;
+        description: string;
+        annotations: Record<string, boolean>;
+        inputSchema: { properties?: Record<string, { description?: string; items?: { anyOf?: { properties?: Record<string, { description?: string }> }[] } }> };
+      }[];
+    };
+  };
+  assert.equal(list.result.tools.length, 8);
+  const ajv = new Ajv();
+  for (const tool of list.result.tools) {
+    assert.ok(tool.description.length > 40, `${tool.name} description too short`);
+    assert.ok(ajv.compile(tool.inputSchema), `${tool.name} schema compiles`);
+    const isWrite = tool.name === "wiki_write_page";
+    assert.deepEqual(tool.annotations, {
+      readOnlyHint: !isWrite,
+      destructiveHint: isWrite,
+      idempotentHint: !isWrite,
+      openWorldHint: false,
+    });
+    for (const [param, schema] of Object.entries(tool.inputSchema.properties ?? {})) {
+      assert.ok(typeof schema.description === "string" && schema.description.length > 10, `${tool.name}.${param} missing description`);
+      for (const option of schema.items?.anyOf ?? []) {
+        for (const [nested, nestedSchema] of Object.entries(option.properties ?? {})) {
+          assert.ok(typeof nestedSchema.description === "string" && nestedSchema.description.length > 10, `${tool.name}.${param}.${nested} missing description`);
+        }
+      }
+    }
+  }
+  const prompt = await protocol.handle({
+    jsonrpc: "2.0", id: 3, method: "prompts/get",
+    params: { name: "compile_course_wiki", arguments: { course: "DEMO101" } },
+  }) as { result: { messages: { content: { text: string } }[] } };
+  assert.match(prompt.result.messages[0].content.text, /Create "00 - DEMO101 Wiki Index\.md" with expected_page_hash: null/);
+});

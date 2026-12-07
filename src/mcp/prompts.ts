@@ -1,15 +1,17 @@
+import { indexTitle } from "../core/vault-scanner.ts";
+
 export const prompts = [
   {
     name: "compile_course_wiki",
     description: "Compile a source-grounded course Wiki incrementally.",
-    arguments: [{ name: "course", description: "Vault-relative course directory", required: true }],
+    arguments: [{ name: "course", description: "Vault-relative course or workspace root path (from wiki_list_courses)", required: true }],
   },
   {
     name: "query_course_wiki",
     description: "Answer a course question using the Wiki and primary evidence.",
     arguments: [
-      { name: "course", description: "Vault-relative course directory", required: true },
-      { name: "question", description: "Course question", required: true },
+      { name: "course", description: "Vault-relative course or workspace root path (from wiki_list_courses)", required: true },
+      { name: "question", description: "Question to answer from indexed notes", required: true },
     ],
   },
 ];
@@ -27,9 +29,11 @@ export function promptText(name: string, args: Record<string, unknown>) {
   for (const arg of prompt.arguments) {
     if (typeof args[arg.name] !== "string" || !String(args[arg.name]).trim()) throw new Error(`Missing ${arg.name}`);
   }
-  const course = JSON.stringify(args.course);
+  const rawCourse = String(args.course).trim();
+  const course = JSON.stringify(rawCourse);
+  const indexFile = JSON.stringify(`${indexTitle(rawCourse)}.md`);
   return name === "compile_course_wiki"
     ? `Compile course ${course} under its Wiki/ directory. Run wiki_scan_changes, then search for lecture and revision sources as needed and read original evidence via wiki_read_evidence. Revisit pages listed under source_changed and resolve deleted dependencies. Inspect any page_edited entries and preserve manual edits. ${compilationRules}
-Use wiki_write_page with a Wiki-relative Markdown path and cited_sources containing each actually used source path and content_hash from current evidence. Read the target page and pass its content_hash as expected_page_hash, or pass null when creating a page. For a concept covered in multiple lectures, use a stable section_id and optional section_title to update one lecture's section with its own conditions and sources. Keep manual notes outside the managed markers. On version conflict, re-read and merge before retrying. Put real Obsidian wikilinks such as [[course/source#Heading]] in saved pages. Update the existing 00 - <COURSE> Wiki Index to link concept pages, then write Coverage.md. Run wiki_verify and report unresolved gaps. Keep the existing Course Map and original notes unchanged.`
+Use wiki_write_page with a Wiki-relative Markdown path and cited_sources containing each actually used source path and content_hash from current evidence. Read the target page and pass its content_hash as expected_page_hash, or pass null when creating a page. For a concept covered in multiple lectures, use a stable section_id and optional section_title to update one lecture's section with its own conditions and sources. Keep manual notes outside the managed markers. On version conflict, re-read and merge before retrying. Put real Obsidian wikilinks such as [[course/source#Heading]] in saved pages. Create ${indexFile} with expected_page_hash: null if no index exists yet, or update the existing ${indexFile} while preserving manual notes so all concept pages are reachable, then write Coverage.md. Run wiki_verify and report unresolved gaps. Keep the existing Course Map and original notes unchanged.`
     : `Answer ${JSON.stringify(args.question)} for course ${course}. Start with wiki_search filtered to role wiki for navigation, then search lecture and other sources directly where needed. ${evidenceRules} For definitions, formulas, tables and exam details, call wiki_read_evidence with the hit IDs. ${tableRules} Check table headings and units. Cite exact vault-relative paths and 1-based line ranges for factual claims. Disclose unsupported or conflicting claims and coverage gaps.`;
 }

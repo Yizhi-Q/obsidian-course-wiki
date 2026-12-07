@@ -149,7 +149,7 @@ export class WikiSettingTab extends PluginSettingTab {
         type: "group", heading: "Indexing",
         items: [{
           name: "Course folders",
-          desc: "Browse folders or enter one vault-relative path per line. Apply an empty list to discover courses from top-level folders.",
+          desc: "Browse folders or enter one vault-relative path per line (e.g. Courses/CS101 or Research/Papers). Apply an empty list to discover roots from top-level folders.",
           render(row) {
             row.settingEl.addClass("course-wiki-folder-setting");
             const preview = row.descEl.createDiv();
@@ -185,7 +185,7 @@ export class WikiSettingTab extends PluginSettingTab {
             row.addTextArea(text => {
               paths = text;
               text.inputEl.setAttribute("aria-label", "Vault-relative course folders");
-              text.setPlaceholder("Courses/CS101").setValue(input).onChange(value => {
+              text.setPlaceholder("Courses/CS101\nResearch/Papers").setValue(input).onChange(value => {
                 input = value;
                 renderPreview();
               });

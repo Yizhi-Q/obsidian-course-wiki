@@ -59,7 +59,7 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 
 ### 3. 一分钟试玩内置示例 Vault（可选）
 
-不想先拿自己的主力笔记试水？仓库自带一个极简示例库 [`examples/demo-vault/`](examples/demo-vault)（含 1 篇 Verified 讲义、1 篇 Stale 讲义、1 篇未覆盖的实验表格与 1 篇带手写笔记的共享概念页），打开即可立刻体验全部功能，详见 [`examples/README.md`](examples/README.md)。
+不想先拿自己的主力笔记试水？仓库自带一个极简示例库 [`examples/demo-vault/`](examples/demo-vault)，打开即可在一分钟内直接看到**改动 `Lecture 2 - Regularization.md` 后哪一页 Wiki 会被标出待复核**（同时区块外的手写笔记原封不动），并体验整表跳转与中英/数学符号搜索，详见 [`examples/README.md`](examples/README.md)。
 
 ---
 
