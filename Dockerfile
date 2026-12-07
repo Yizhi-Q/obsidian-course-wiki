@@ -16,6 +16,8 @@ WORKDIR /app
 COPY --from=builder /app/dist/course-wiki-mcp.mjs ./dist/course-wiki-mcp.mjs
 COPY examples/demo-vault ./examples/demo-vault
 
+RUN printf '#!/bin/sh\nexec node /app/dist/course-wiki-mcp.mjs --vault "${COURSE_WIKI_VAULT:-/app/examples/demo-vault}" --standalone "$@"\n' > /usr/local/bin/course-wiki-mcp \
+  && chmod 755 /usr/local/bin/course-wiki-mcp
+
 USER node
-ENTRYPOINT ["node", "/app/dist/course-wiki-mcp.mjs"]
-CMD ["--vault", "/app/examples/demo-vault", "--standalone"]
+CMD ["/usr/local/bin/course-wiki-mcp"]
