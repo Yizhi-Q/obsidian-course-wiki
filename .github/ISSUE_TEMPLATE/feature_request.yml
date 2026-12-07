@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a new capability or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow are you trying to improve in Obsidian or your MCP client?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you'd like it to work.
+    validations:
+      required: true
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Where would you use this?
+      options:
+        - label: Desktop Obsidian (macOS / Windows / Linux)
+        - label: Mobile Obsidian (iPadOS / iOS / Android)
+        - label: Local MCP client (Claude Code, Codex, Antigravity, T3 Code, Claude Desktop)

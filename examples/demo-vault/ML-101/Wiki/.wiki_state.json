@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "sources": {
+    "ML-101/Lecture 1 - Gradient Descent.md": "f8eec7bbc41b5917f889c1010e4a07678067f586015764c684a579d6f550c69d",
+    "ML-101/Lecture 2 - Regularization.md": "cea7db73b8c66467fc8f0e7554c576aa46fc42e8c1fd2c31d54d96a531c8cc1c"
+  },
+  "pages": {
+    "ML-101/Wiki/00 - ML-101 Wiki Index.md": {
+      "hash": "fc7b0ffe473a101462a470add77ca1fe6dda145150c443297aed1cb001c4efbe",
+      "sources": {}
+    },
+    "ML-101/Wiki/Optimization & Generalization.md": {
+      "hash": "c218dfa9d51a2e414c8e477bc1b8bdce1cb56bc90da4a5a6fa8b6831cce816b5",
+      "sources": {
+        "ML-101/Lecture 1 - Gradient Descent.md": "f8eec7bbc41b5917f889c1010e4a07678067f586015764c684a579d6f550c69d",
+        "ML-101/Lecture 2 - Regularization.md": "cea7db73b8c66467fc8f0e7554c576aa46fc42e8c1fd2c31d54d96a531c8cc1c"
+      },
+      "base_sources": {},
+      "sections": {
+        "lecture-1-gradient-descent": {
+          "hash": "48016968810a7f60c4a5ff04e15a2a178ce7c631fd28e35ef25797049f7abe48",
+          "sources": {
+            "ML-101/Lecture 1 - Gradient Descent.md": "f8eec7bbc41b5917f889c1010e4a07678067f586015764c684a579d6f550c69d"
+          }
+        },
+        "lecture-2-regularization": {
+          "hash": "2cef6b8157b3adf70d5c01f39099029e1884efc49178f611c5bcfd9061e14761",
+          "sources": {
+            "ML-101/Lecture 2 - Regularization.md": "cea7db73b8c66467fc8f0e7554c576aa46fc42e8c1fd2c31d54d96a531c8cc1c"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,96 +1,140 @@
 # Evidence Wiki MCP
 
+**Turn your Obsidian vault into a verifiable, line-cited knowledge base for AI assistants — with zero cloud sync and zero Node.js setup.**
+
+[![Obsidian Community Plugin](https://img.shields.io/badge/Obsidian-Community%20Plugin-7C3AED?logo=obsidian&logoColor=white)](obsidian://show-plugin?id=course-wiki)
+[![GitHub Release](https://img.shields.io/github/v/release/Yizhi-Q/obsidian-course-wiki?color=blue)](https://github.com/Yizhi-Q/obsidian-course-wiki/releases)
+[![CI](https://github.com/Yizhi-Q/obsidian-course-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/Yizhi-Q/obsidian-course-wiki/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-green.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-informational)
+
 English | [简体中文](README.zh-CN.md)
 
-**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes Markdown notes in Obsidian, verifies line-level evidence and complete tables, and exposes the same local index through the Model Context Protocol (MCP). Use the tabbed sidebar (**Search**, **This note**, **Courses**) to jump straight to exact lines in original Markdown or connect desktop assistants such as T3 Code, Claude Code, Codex, Antigravity, and Claude Desktop.
+**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes Markdown folders in Obsidian — courses, research libraries, or technical docs — verifies exact line-level citations and complete Markdown tables, flags stale wiki summaries automatically when source notes change, and exposes the same local index over **Model Context Protocol (MCP)** to **Claude Code**, **Codex**, **Google Antigravity**, **T3 Code**, and **Claude Desktop**.
 
-By default, each top-level folder containing Markdown is a course or workspace root. In **Settings → Evidence Wiki MCP → Course folders**, click **Browse folders**. Type to filter the folders at each level, open a folder, and choose **Use this folder**. Repeat to add another folder, or paste one vault-relative path per line. Review the preview and click **Apply course folders**. The preview shows each name, path, note count and Wiki output folder. When you set folders, only those roots are indexed. Each root writes to its own `<root>/Wiki/` folder. Clear the list to restore automatic discovery. The index uses paths, filenames, and frontmatter to classify notes, uses headings for section location, and flags evidence when its source changes. Open **Evidence Wiki MCP: Open sidebar** from the command palette to search notes in English or Chinese, filter results to tables, inspect active-note evidence, and review coverage progress bars. On desktop, the collapsible MCP header also offers connection testing, recent tool activity, and client configuration.
+---
 
-The **Search** tab follows the active note's folder by default. Choose any folder or **All courses**, then narrow by Wiki, Lecture, Quiz, Lab, Revision, Table, or frontmatter tag. Use **Evidence Wiki MCP: Focus course search** from the command palette or assign it a hotkey. Results show headings and highlight matching terms. Use the arrow keys and Enter to jump. Evidence Wiki MCP checks the source version before opening a result and refreshes moved matches. Wiki hits link directly to registered evidence, including the latest original for stale citations. In the **Courses** tab, cards show verified coverage progress bars, semantic status badges, **Open Index** and **Open Coverage** shortcuts, and clickable health reports that hide empty sections.
+## Why Evidence Wiki MCP?
 
-### Read a note in the This note tab
+| Problem with typical Obsidian MCP / RAG tools | How Evidence Wiki MCP solves it |
+| --- | --- |
+| **Hallucinated or approximate answers** with no way to verify the original quote | Returns bounded **1-based physical line ranges**, `content_hash`, and `evidence_id` for every hit — click to jump straight to the source line. |
+| **Broken or truncated Markdown tables** split mid-row by naive chunkers | Parses tables cleanly (preserving `\|` inside math/code), pages rows with hash verification, and lets you **select the full original table** in one click. |
+| **Silent drift** when you edit source notes after an AI summarizes them | Tracks every citation's SHA-256 hash and automatically marks outdated entries **Stale**, with a one-click jump to the latest original. |
+| **AI overwrites your handwritten notes** when updating synthesized pages | Enforces `expected_page_hash` optimistic locking and **managed `section_id` blocks** so your handwritten commentary outside managed blocks stays untouched. |
+| **Painful local server setup** requiring Python/Node runtimes | Ships a **built-in loopback Streamable HTTP MCP server** (`127.0.0.1:37215/mcp`) right inside Obsidian — install the plugin and connect in one command. |
+| **Desktop-only lock-in** | Core search, table navigation, source inspection, coverage checks, and optional BYOK compilation run on **macOS, Windows, Linux, iPadOS, iOS, and Android**. |
 
-Open a lecture and look under **This note**. The coverage label uses the same rules as the course health report. **Cited by** opens Wiki pages with a registered citation to the note. **Tables** selects the full table in the source editor, including its header. If the file changed since the list was drawn, choose the table again after the list refreshes.
+---
 
-On a Wiki page, expand **Registered sources**. A current or stale source opens the latest indexed note at the linked heading or block when available. Missing sources appear with their paths. The card follows the open note even when search is pinned to a different course. It appears only for indexed notes.
+## 30-Second Quickstart
 
-`auto` and `keyword` match terms across lines in the same paragraph, headings, tables, and bilingual `aliases`. They recognise explicit abbreviations, phrase initials, and math equivalents such as `λ` / `\lambda` and `∇` / `\nabla`. `mode: "exact"` finds case-sensitive literal text at its original 1-based line numbers. The index updates when notes change, move, or are deleted.
+### 1. Install in Obsidian (Requires Obsidian 1.8.0+)
 
-When paging through a long line or table, send the previous page’s `content_hash` or `evidence_id` with any nonzero `char_offset` or `row_start`. If the source has changed, start again from the current version.
+Open **Settings → Community plugins → Browse**, search for **Evidence Wiki MCP**, click **Install**, and enable it — or jump directly via [obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki).
 
-MCP clients can distinguish `source_changed` from `page_edited`. Pass the target page's current `content_hash` as `expected_page_hash` when writing an existing page, or pass `null` for a new page. A conflicting edit stops the write until the client re-reads and merges the page.
+> Existing `Course Wiki` installations update seamlessly with all settings, plugin ID (`course-wiki`), and MCP configs preserved.
 
-## Platform support
+### 2. Connect your AI assistant (zero extra install)
 
-| Platform | Search, tables, source navigation and health checks | Optional BYOK compilation | Local MCP |
-| --- | --- | --- | --- |
-| macOS, Windows, Linux | Yes | Yes | Loopback HTTP and Node.js stdio |
-| iPadOS, iOS, Android | Yes | Yes | Desktop only |
-
-## Privacy and network access
-
-- Course Wiki has zero telemetry and zero cloud sync. Indexing, search, evidence reads, and health checks run locally.
-- Course Wiki never reads or writes the system clipboard. Clicking **HTTP config** or **Stdio config** displays the snippet in a selected read-only box in the sidebar so you can copy it manually with `Ctrl+C` or `Cmd+C`.
-- The desktop Streamable HTTP MCP server binds only to the loopback address `127.0.0.1`. It is enabled by default and can be disabled in Course Wiki settings. Configure a bearer token to restrict access by local clients. MCP access is read-only by default.
-- Expand the desktop MCP status row to see **Recent tool calls**. It keeps the last 20 completed calls to known tools on the built-in server in memory, including calls forwarded by the stdio bridge. Each entry contains only the completion time, tool name, success or failure, and elapsed milliseconds. The history clears when the plugin unloads. Standalone CLI calls stay outside this log.
-- Bring-your-own-key (BYOK) compilation is disabled by default. Enter an OpenAI-compatible API base URL, API key, and model in Course Wiki settings, then explicitly run **Compile changes** or **Course Wiki: Compile wiki for current course**. Only this action sends the Markdown and vault-relative paths of the source notes being compiled, plus their note roles and the compilation prompt, to the provider you configured. The key is stored in the plugin's local settings. The plugin uses [Obsidian's native `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) for these provider requests on every platform. It bypasses browser CORS restrictions. Use the final HTTPS API base URL because Obsidian handles redirects. HTTP is accepted for loopback providers only.
-- An MCP client can receive note content through the local connection. Its own model provider and privacy settings govern how it uses that content. If you enable **Allow MCP writes**, the write tool can update Markdown and dependency state within an indexed course's `Wiki/` folder.
-
-## Install
-
-Requires Obsidian 1.8.0 or newer on a supported platform.
-
-### Community plugins (recommended)
-
-1. Open **Settings → Community plugins** in Obsidian (turn off Restricted mode if needed).
-2. Click **Browse**, search for **Evidence Wiki MCP**, and select **Install**.
-3. Enable **Evidence Wiki MCP**.
-
-You can also open the listing directly via [obsidian://show-plugin?id=course-wiki](obsidian://show-plugin?id=course-wiki). Existing `Course Wiki` installations update seamlessly with all settings and MCP configs preserved.
-
-### Manual installation
-
-Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases). Place them in the `plugins/course-wiki/` folder inside your vault's Obsidian configuration folder (`.obsidian` by default). Reload Obsidian and enable **Evidence Wiki MCP** under **Settings → Community plugins**.
-
-### Build from source
-
-Use Node.js 20 or newer and npm. In the repository, run:
+Keep Obsidian running. The built-in local MCP endpoint listens on `http://127.0.0.1:37215/mcp` (read-only by default):
 
 ```sh
-npm ci
-npm run build
-npm run deploy:vault -- --vault "/path/to/Vault"
+# Claude Code
+claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp
+
+# Codex
+codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 ```
 
-The build places all release files in `dist/`. The deployment script also accepts `OBSIDIAN_VAULT` and uses the default `.obsidian` configuration folder. For a custom configuration folder, copy the three plugin files there manually. Reload Obsidian after updating an existing installation.
-
-## Connect an MCP client
-
-Run the MCP connection from a desktop machine.
-
-### Streamable HTTP
-
-With Obsidian and Course Wiki running, use the built-in endpoint at `http://127.0.0.1:37215/mcp` from a client on the same machine. HTTP requires no Node.js install or separate bridge. The sidebar shows the active endpoint and offers **HTTP config**. If you set a bearer token, configure the client's `Authorization: Bearer <token>` header or its equivalent token setting.
-
-| Client | Configuration |
+| Client | Setup |
 | --- | --- |
-| T3 Code | Add a server called `course-wiki` to the local environment's MCP servers with the URL above, then start a new agent session. See the [T3 Code MCP guide](https://t3code.atomgit.com/en/user/tools.html). |
-| Claude Code | Run `claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp`, then check `/mcp`. See the [Claude Code MCP guide](https://code.claude.com/docs/en/mcp). |
-| Codex | Run `codex mcp add course-wiki --url http://127.0.0.1:37215/mcp`. For a token, use `--bearer-token-env-var COURSE_WIKI_TOKEN` and set that environment variable. |
-| Google Antigravity | Select **Antigravity JSON** and **HTTP config** in the Course Wiki sidebar. Merge the `course-wiki` entry into `mcpServers` in Antigravity's `mcp_config.json`. Replace `YOUR_COURSE_WIKI_TOKEN` if the snippet includes it. [Antigravity MCP guide](https://antigravity.google/docs/ide/mcp) |
-| Claude Desktop | Use the local stdio configuration below to reach this loopback server. |
+| **Claude Code** | Run the command above, then check `/mcp`. ([Docs](https://code.claude.com/docs/en/mcp)) |
+| **Codex** | Run the command above. If you set a bearer token, add `--bearer-token-env-var COURSE_WIKI_TOKEN`. |
+| **T3 Code** | Add a local MCP server named `course-wiki` pointing to `http://127.0.0.1:37215/mcp`, then start a new session. ([Docs](https://t3code.atomgit.com/en/user/tools.html)) |
+| **Google Antigravity** | In the plugin sidebar's MCP bar, select **Antigravity JSON → HTTP config** and merge into `mcp_config.json`. ([Docs](https://antigravity.google/docs/ide/mcp)) |
+| **Claude Desktop** | Use the local stdio bridge below to connect to the loopback server or run headless. |
 
-### Local stdio bridge and headless mode
+### 3. Try the included Demo Vault (optional)
 
-For a stdio bridge or the headless CLI, run `npm ci && npm run build` from the source checkout to produce `dist/course-wiki-mcp.mjs`. Keep it at a stable path and run it with Node.js 20 or newer. Set **Stdio entry** in Course Wiki settings to that absolute path before using **Stdio config**.
+Want to test **Verified**, **Stale**, **Uncovered**, full-table jumps, bilingual/math search, and managed sections without touching your own notes? Open [`examples/demo-vault/`](examples/demo-vault) in Obsidian — see [`examples/README.md`](examples/README.md) for a 1-minute walkthrough.
 
-For **Google Antigravity**, select **Antigravity JSON** and **Stdio config** for the `command` and `args` entry. Merge it into `mcpServers` in `mcp_config.json`. In Antigravity IDE, open **MCP Servers → Manage MCP Servers → View raw config**. [Antigravity MCP guide](https://antigravity.google/docs/ide/mcp)
+---
 
-On desktop, **Test MCP** checks the running HTTP endpoint with read-only requests and shows the negotiated protocol, Vault match, write permission, and indexed course count. The stdio bridge forwards the negotiated protocol version to Obsidian. If **Stdio entry** is empty or still an example, **Stdio config** shows the template and how to set the path.
+## What's Inside Obsidian
 
-The entry checks for a running Obsidian MCP endpoint serving the same vault when it starts. If found, it bridges requests to Obsidian. Otherwise it indexes the vault directly in headless mode. Pass `--config-dir <vault-relative directory>` if your vault uses a custom configuration folder. The CLI defaults to `.obsidian`, and **Stdio config** uses the folder configured in Obsidian. Pass `--standalone` to always run headless. Headless mode reads **Course folders** from the plugin's `data.json`. You can pass `--course <Vault-relative folder>` repeatedly to override the saved roots and run headless. Headless mode is read-only unless explicitly started with `--allow-write`. If the Obsidian endpoint requires a token, supply it through the stdio client's `COURSE_WIKI_TOKEN` environment variable.
+Open **Evidence Wiki MCP: Open sidebar** (or assign a hotkey to **Evidence Wiki MCP: Focus course search**):
 
-For **T3 Code**, use the following `command` and `args` in the local environment's MCP configuration. For **Claude Desktop**, merge the entry into `claude_desktop_config.json` via **Settings → Developer → Edit Config**, then fully restart Claude Desktop. Use an absolute path to the Node.js executable if the desktop app's `PATH` cannot find `node`.
+- **Collapsible MCP Status Bar (Desktop)**: Shows live status dot (`online` / `stopped` / `error`) and permission pill (`Read-only` / `Wiki write`). Expand for **Test MCP**, ready-to-copy **HTTP / Stdio configs**, and an in-memory log of the last 20 tool calls.
+- **Search Tab**: Follows the active folder or searches **All courses** with filters for role (`Wiki`, `Lecture`, `Quiz`, `Lab`, `Revision`, `Table`) and frontmatter `#tags`. Supports paragraph-level ranking, English/Chinese `aliases`, explicit abbreviations, math symbol equivalence (`λ` / `\lambda`, `∇` / `\nabla`), and case-sensitive literal `exact` search. Keyboard navigable (`↑`/`↓`/`Enter`).
+- **This note Tab**: Context card for whichever indexed note you are reading:
+  - On a **source note**: displays its coverage badge (`Verified`, `Stale`, `Linked only`, `Unreachable`, `Uncovered`), **Cited by** wiki links, and **Tables** that select the entire Markdown table (including headers) in the editor.
+  - On a **wiki page**: lists every **Registered source** with `current` / `stale` / `missing` status and direct heading/block navigation.
+- **Courses Tab**: Shows per-root **Verified coverage progress bars**, non-zero issue badges (`All clear` when clean), **Open Index** / **Open Coverage** shortcuts, clickable health reports that hide empty sections, and optional **Compile changes** (BYOK).
+- **Custom Nested Folders**: By default every top-level Markdown folder is indexed. To target specific nested roots, open **Settings → Evidence Wiki MCP → Course folders → Browse folders**, pick folders with fuzzy search, preview counts and `<root>/Wiki/` paths, and click **Apply course folders**.
+
+---
+
+## MCP Tools & Companion Skills
+
+The local MCP server exposes **8 focused tools**:
+
+| Tool | Purpose |
+| --- | --- |
+| `wiki_list_courses` | List indexed roots, note counts, and change summaries |
+| `wiki_search` | Paragraph/keyword/exact search with bilingual aliases, math symbols, and `cited_sources` |
+| `wiki_read_evidence` | Read bounded source lines (or long-line slices) with `content_hash` verification |
+| `wiki_read_table` | Read structured Markdown tables with hash-verified row pagination |
+| `wiki_related` | Resolve outgoing links, backlinks, and embeds |
+| `wiki_scan_changes` | Separately report `source_changed` vs. `page_edited` |
+| `wiki_write_page` | Safely write/update `Wiki/` pages or `section_id` blocks with `expected_page_hash` (opt-in) |
+| `wiki_verify` | Run full coverage, reachability, broken-link, and stale-source audit |
+
+Two companion skills are included for compatible AI clients:
+- **[course-wiki](skill/course-wiki/SKILL.md)**: Evidence-first Q&A, complete table verification, and authorized Wiki compilation via MCP.
+- **[course-wiki-organizer](skill/course-wiki-organizer/SKILL.md)**: Read-only-by-default Vault audit and user-confirmed source-note organization (folder roots, exclusions, Properties, headings, tables, and plan-only rename checklists).
+
+---
+
+## Platform Support
+
+| Platform | Search, tables, source navigation & health checks | Optional BYOK compilation | Local MCP |
+| --- | --- | --- | --- |
+| **macOS, Windows, Linux** | Yes | Yes | Loopback HTTP & Node.js stdio |
+| **iPadOS, iOS, Android** | Yes | Yes | Desktop only |
+
+---
+
+## Privacy & Security
+
+- **Zero telemetry, zero cloud sync**: Indexing, search, evidence reads, and health checks stay 100% local.
+- **No clipboard access**: Clicking **HTTP config** or **Stdio config** displays the snippet in a selected read-only box so you copy manually with `Ctrl+C` / `Cmd+C`.
+- **Loopback-only & read-only by default**: The desktop HTTP MCP server binds strictly to `127.0.0.1` (can be disabled or gated with a bearer token in settings). Writes to `<root>/Wiki/` require explicitly enabling **Allow MCP writes**; source notes outside `Wiki/` are never modified by MCP.
+- **In-memory activity log**: **Recent tool calls** keeps only the last 20 completed tool calls (timestamp, tool name, status, duration) in memory and clears on plugin unload.
+- **Opt-in BYOK compilation**: Disabled by default. Only when you configure an OpenAI-compatible API endpoint, key, and model and explicitly run **Compile changes** does the plugin send the compiled source notes' Markdown, relative paths, roles, and prompt via [Obsidian's native `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) (bypassing CORS; HTTPS required except for loopback providers).
+
+---
+
+## Advanced Reference
+
+<details>
+<summary><strong>Local stdio bridge &amp; headless CLI mode (Claude Desktop / offline automation)</strong></summary>
+
+Build the standalone Node.js entry (`Node.js 20+`):
+
+```sh
+npm ci && npm run build
+# produces dist/course-wiki-mcp.mjs
+```
+
+Set **Stdio entry** in plugin settings to the absolute path of `course-wiki-mcp.mjs`, then use **Stdio config** in the sidebar.
+
+When started, the CLI checks whether Obsidian's loopback MCP server is already serving the same vault:
+- If running → bridges requests to Obsidian (forwarding negotiated protocol version and `COURSE_WIKI_TOKEN`).
+- Otherwise (or with `--standalone`) → indexes the vault directly in headless mode, reading **Course folders** from `data.json` (override with repeated `--course <path>`).
+- Pass `--config-dir <dir>` for custom Obsidian config folders (default `.obsidian`), and `--allow-write` to enable headless `Wiki/` writes.
+
+Example `claude_desktop_config.json` / T3 Code entry:
 
 ```json
 {
@@ -103,57 +147,72 @@ For **T3 Code**, use the following `command` and `args` in the local environment
 }
 ```
 
-On Windows, set **Stdio entry** to a path such as `C:\Tools\course-wiki-mcp.mjs`. Use `node` if it is on the MCP client's `PATH`, or enter the full path to `node.exe` under **Node executable**. **Stdio config** escapes Windows paths and passes paths with spaces as individual arguments.
-
-For **Claude Code** or **Codex**, choose the corresponding command:
-
 ```sh
+# Claude Code / Codex stdio
 claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
 codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
 ```
 
-The MCP server exposes eight tools for listing courses, searching, reading evidence and tables, finding related notes, scanning changes, writing wiki pages, and running health checks. Two companion skills are included for compatible clients:
+On Windows, set **Stdio entry** to a path such as `C:\Tools\course-wiki-mcp.mjs` and set **Node executable** to the full path to `node.exe` if needed.
 
-- [course-wiki](skill/course-wiki/SKILL.md): evidence-first course queries, complete table reads, and authorized Wiki compilation through Course Wiki MCP.
-- [course-wiki-organizer](skill/course-wiki-organizer/SKILL.md): read-only by default Vault audit and user-confirmed source-note organization (course roots, exclusions, Properties, headings, simple tables, and plan-only move/rename checklists). Uses the client's local file access on the user-approved Vault scope without requiring MCP, **Allow MCP writes**, or BYOK; with Course Wiki MCP alone, it can still audit indexed courses and recommend settings.
+</details>
 
-## Evidence and table pagination
+<details>
+<summary><strong>Evidence &amp; table pagination contract</strong></summary>
 
-- Wiki search hits include `cited_sources` with each path, cited hash, and `current`, `stale`, or `missing` status. Read `location.evidence_id` for current citations or `latest.evidence_id` for the current original behind a stale citation. Links to original headings provide a more precise location.
-- Call `wiki_read_table` with an `evidence_id` or a `path` and 1-based `table_index`. The default page holds up to 40 rows, so small tables usually return all rows and the source Markdown in one call. Pass `next_row` as the next 0-based `row_start` together with `content_hash`. Continue until there is no `next_row`. Set `limit` to cap rows per call, up to 200. Larger responses carry JSON in `content[0].text`. Small responses also provide `structuredContent`.
-- A table marked `structure: "ambiguous"` or `"html_table"` is available as original Markdown with physical line numbers. Use `wiki_read_evidence` for an `oversized_header` or `oversized_row`, whose values are physical line numbers. Inspect the complete table before making a claim about it.
-- For a long evidence line, read the same line with `content_hash` and pass `next_char_offset` as `char_offset`. Offsets use UTF-16 units and `max_chars` sets the slice budget. Restart pagination if the source version changes.
+- Wiki hits include `cited_sources` with `path`, `cited_hash`, and `current` / `stale` / `missing` status. Follow `location.evidence_id` (current) or `latest.evidence_id` (stale).
+- `wiki_read_table` takes `evidence_id` or `path` + 1-based `table_index` (default 40 rows, max 200). Pass `next_row` as `row_start` together with `content_hash` until `next_row` is absent.
+- Tables marked `structure: "ambiguous"` or `"html_table"`, plus `oversized_header` / `oversized_row` line numbers, fall back cleanly to `wiki_read_evidence` on the original Markdown.
+- Long evidence lines paginate via UTF-16 `next_char_offset` → `char_offset` + `content_hash` with configurable `max_chars`. If the file changed mid-pagination, restart from the new version.
 
-## Coverage and multi-lecture concepts
+</details>
 
-`wiki_verify` and the BYOK-generated `Coverage.md` separate sources into five groups. Navigation starts at the Wiki Index. Links in the Coverage report itself do not count toward reachability or coverage.
+<details>
+<summary><strong>Coverage classification &amp; multi-lecture managed sections</strong></summary>
+
+`wiki_verify` and `Coverage.md` classify every source note into five mutually exclusive groups (starting reachability from the Wiki Index; links inside `Coverage.md` do not count):
 
 | Field | Meaning |
 | --- | --- |
-| `verified_sources` | A reachable page cites the current source hash |
-| `stale_sources` | Reachable pages cite only older versions of the source |
+| `verified_sources` | A reachable Wiki page cites the current source hash |
+| `stale_sources` | Reachable Wiki pages cite only older versions of the source |
 | `unreachable_sources` | Only orphan concept pages register a citation to the source |
-| `linked_only_sources` | A reachable page links to the source without a registered citation, such as a same-week quiz |
-| `uncovered_sources` | No registered citation or link from a reachable page |
+| `linked_only_sources` | A reachable page links to the source without a registered citation |
+| `uncovered_sources` | Neither cited nor linked from any reachable Wiki page |
 
-BYOK tracks lecture pages in `Wiki/Compiled/` separately from citations registered by an external MCP client. It updates managed blocks and preserves handwritten content outside them. Existing managed blocks still work. BYOK flags edits inside managed blocks for review.
+To update one lecture's section on a shared concept page via MCP, call `wiki_write_page` with a stable `section_id`, optional `section_title`, that section's `cited_sources`, and `expected_page_hash` (`null` for a new file). To opt a shared concept page into BYOK updates, list source paths in its frontmatter via `course_wiki_sources: ["ML-101/Lecture 1.md", "ML-101/Lecture 2.md"]`.
 
-To update one lecture's section on a shared concept page, call `wiki_write_page` with a stable `section_id`, optional `section_title`, that section's `cited_sources`, and the current `expected_page_hash` (or `null` for a new file). Each section records its own source versions. To opt a concept page into BYOK updates, put the source paths in its frontmatter, for example `course_wiki_sources: ["Courses/CS101/Lecture 1.md", "Courses/CS101/Lecture 2.md"]`. BYOK writes one `source-<SHA-256 of Vault-relative source path>` section per source. An external client can use the same ID to share that section or choose a separate ID.
+</details>
 
-## Development
+<details>
+<summary><strong>Manual installation &amp; build from source</strong></summary>
+
+**Manual installation**: Download `main.js`, `manifest.json`, and `styles.css` from [GitHub Releases](https://github.com/Yizhi-Q/obsidian-course-wiki/releases), place them in `<vault>/.obsidian/plugins/course-wiki/`, reload Obsidian, and enable **Evidence Wiki MCP**.
+
+**Build &amp; test from source** (Node.js 20+):
 
 ```sh
 npm ci
 npm run typecheck
 npm run lint
 npm test
+npm run build
 npm run acceptance:vault -- --deployment-check
+npm run deploy:vault -- --vault "/path/to/Vault"
 ```
 
-CI runs on Ubuntu and Windows with Node.js 20 and 24. The tests exercise CRLF evidence, Windows path handling, and the built plugin in a simulated mobile environment without Node APIs. Acceptance creates a temporary sample vault, exercises the bundled stdio server, verifies complete source-table retrieval, and checks for unintended file changes. To check indexing and MCP against your own vault in read-only mode, run `npm run acceptance:vault -- --vault "/path/to/Vault"` after building.
+To run a read-only acceptance check against any vault:
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules, Obsidian review standards, and pull request guidelines.
+```sh
+npm run acceptance:vault -- --vault "/path/to/Vault"
+```
 
-## License and credits
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules, Obsidian review standards, and PR guidelines.
 
-Course Wiki is licensed under [Apache License 2.0](LICENSE). It is an independent TypeScript implementation inspired by the Apache-2.0 project [jonex-wiki](https://github.com/yuezhiai/jonex-wiki). See [NOTICE](NOTICE) for attribution.
+</details>
+
+---
+
+## License & Credits
+
+Licensed under the [Apache License 2.0](LICENSE). Independent TypeScript implementation inspired by the Apache-2.0 project [jonex-wiki](https://github.com/yuezhiai/jonex-wiki). See [NOTICE](NOTICE) for attribution.
