@@ -166,7 +166,7 @@ export class HttpMcp {
     let message: unknown;
     try { message = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { send(response, 400, rpcError(null, -32700, "Parse error")); return; }
-    const result = await this.protocol.handle(message);
+    const result = await this.protocol.handle(message, version);
     send(response, result ? 200 : 202, result);
   }
 }

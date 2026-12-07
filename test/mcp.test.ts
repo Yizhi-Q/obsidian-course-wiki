@@ -383,3 +383,51 @@ void test("MCP tools advertise complete parameter descriptions, annotations, wor
   }) as { result: { messages: { content: { text: string } }[] } };
   assert.match(prompt.result.messages[0].content.text, /Create "00 - DEMO101 Wiki Index\.md" with expected_page_hash: null/);
 });
+
+void test("MCP outputSchema is gated by negotiated protocol version and validates real structuredContent", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const protocol = new Protocol(wiki, () => true);
+
+  // 2025-03-26 omits outputSchema and structuredContent while keeping JSON in content[0].text
+  const listOld = await protocol.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }, "2025-03-26") as {
+    result: { tools: { name: string; outputSchema?: unknown }[] };
+  };
+  assert.ok(listOld.result.tools.every(tool => tool.outputSchema === undefined));
+  const callOld = await protocol.handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "wiki_list_courses", arguments: {} } }, "2025-03-26") as {
+    result: { content: { text: string }[]; structuredContent?: unknown };
+  };
+  assert.equal(callOld.result.structuredContent, undefined);
+  assert.ok(Array.isArray((JSON.parse(callOld.result.content[0].text) as { items: unknown[] }).items));
+
+  // 2025-06-18 and 2025-11-25 advertise outputSchema on all 7 structured tools (not wiki_read_table)
+  const listNew = await protocol.handle({ jsonrpc: "2.0", id: 3, method: "tools/list" }, "2025-11-25") as {
+    result: { tools: { name: string; outputSchema?: Record<string, unknown> }[] };
+  };
+  const schemaByName = new Map(listNew.result.tools.map(tool => [tool.name, tool.outputSchema]));
+  assert.equal(schemaByName.get("wiki_read_table"), undefined);
+  const ajv = new Ajv();
+  const checkCall = async (name: string, args: Record<string, unknown>) => {
+    const schema = schemaByName.get(name);
+    assert.ok(schema, `${name} should declare outputSchema`);
+    const validate = ajv.compile(schema);
+    const res = await protocol.handle({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name, arguments: args } }, "2025-11-25") as {
+      result: { isError?: boolean; structuredContent: unknown };
+    };
+    assert.equal(res.result.isError, undefined, `${name} returned error`);
+    assert.ok(validate(res.result.structuredContent), `${name} output failed schema: ${JSON.stringify(validate.errors)}`);
+    return res.result.structuredContent;
+  };
+
+  await checkCall("wiki_list_courses", {});
+  await checkCall("wiki_scan_changes", {});
+  await checkCall("wiki_scan_changes", { course: "DEMO101" });
+  await checkCall("wiki_search", { query: "ViT" });
+  await checkCall("wiki_read_evidence", { path: lecture, line_start: 1, line_end: 5 });
+  await checkCall("wiki_read_evidence", { path: "DEMO101/NoSuch.md" }); // freshness: gone
+  await checkCall("wiki_related", { path: lecture });
+  await checkCall("wiki_write_page", { course: "DEMO101", relative_path: "Check.md", content: "# Check", expected_page_hash: null, cited_sources: [lecture] });
+  await checkCall("wiki_verify", { course: "DEMO101" });
+});

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { NodeVaultStore } from "../cli/vault-store.mts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
+import { defaultGraphFilter, projectEvidenceGraph, traceBlastRadius } from "../src/core/evidence-graph.ts";
+import type { VaultStore } from "../src/core/vault-store.ts";
 import { LlmCompiler, type ChatRequest } from "../src/core/llm-compiler.ts";
 import { readHttpJson, requestHttp } from "../cli/http-client.mts";
 import { parseMarkdown } from "../src/core/markdown-parser.ts";
@@ -748,4 +750,117 @@ void test("BYOK protects legacy MCP-edited pages, tracks compiled_source_hash in
   assert.doesNotMatch(afterQuizDelete, /course-wiki:source-removed/);
   assert.ok(run4.health.verified_sources.includes(lectureA));
   assert.match(await readFile(join(data.root, course + "/Wiki/Coverage.md"), "utf8"), /Deleted source: Courses\/CS101\/Week 1 Quiz\.md/);
+});
+
+void test("verifyWithGraph matches verify exactly with zero extra disk reads across cycles, mixed hashes, missing sources, and state errors", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "GRAPH101";
+  const srcA = `${course}/Lecture 1.md`;
+  const srcB = `${course}/Lecture 2.md`;
+  const srcDeleted = `${course}/Lecture 3.md`;
+  const srcUncovered = `${course}/Lab 1.md`;
+  await data.write(srcA, "# Lecture 1\n## Intro\nCore content.");
+  await data.write(srcB, "# Lecture 2\nInitial content.");
+  await data.write(srcDeleted, "# Lecture 3\nWill be deleted.");
+  await data.write(srcUncovered, "# Lab 1\nUncovered lab.");
+
+  const baseStore = new NodeVaultStore(data.root);
+  let readCount = 0;
+  const countingStore: VaultStore = {
+    name: baseStore.name,
+    list: path => baseStore.list(path),
+    existingFile: path => baseStore.existingFile(path),
+    readFile: path => { readCount++; return baseStore.readFile(path); },
+    ensureDirectory: path => baseStore.ensureDirectory(path),
+    lock: path => baseStore.lock(path),
+    stage: (path, bytes) => baseStore.stage(path, bytes),
+    removeFile: (path, expectedHash) => baseStore.removeFile(path, expectedHash),
+  };
+
+  const wiki = new CourseWiki(countingStore);
+  await wiki.refresh();
+  // Create cyclic concepts A <-> B, mixed current/stale section citations, broken anchor, missing source, and orphan concept
+  await wiki.writePage(course, "00 - GRAPH101 Wiki Index.md", "# Index\n[[Concept A]]\n[[Lecture 1#MissingHeading]]", undefined, null);
+  const cA = await wiki.writePage(course, "Concept A.md", "# Concept A\nLinks [[Concept B]] and [[Lecture 1]].", undefined, null);
+  const cA1 = await wiki.writePage(course, "Concept A.md", "Section 1 old cite.", [srcA], cA.content_hash, { section_id: "sec-old" });
+  // Edit srcA so sec-old becomes stale, then add sec-new citing current srcA!
+  await data.write(srcA, "# Lecture 1\n## Intro\nUpdated content.");
+  await wiki.refreshPaths([{ path: srcA }]);
+  await wiki.writePage(course, "Concept A.md", "Section 2 new cite.", [srcA], cA1.content_hash, { section_id: "sec-new" });
+  await wiki.writePage(course, "Concept B.md", "# Concept B\nLinks back to [[Concept A]].", [srcB, srcDeleted], null);
+  await wiki.writePage(course, "Orphan.md", "# Orphan\nNot linked from index.", [srcB], null);
+  // Delete srcDeleted so it becomes a missing-source node
+  await unlink(join(data.root, srcDeleted));
+  await wiki.refreshPaths([{ path: srcDeleted, removed: true }]);
+
+  // Compare verify() vs verifyWithGraph() with zero extra disk reads
+  const reportOnly = await wiki.verify(course);
+  const readsBefore = readCount;
+  const { report, graph } = await wiki.verifyWithGraph(course);
+  assert.equal(readCount - readsBefore, 0, "verifyWithGraph must perform 0 extra disk reads");
+  assert.deepEqual(report, reportOnly);
+
+  // Mixed current+stale edge preserved on Concept A -> Lecture 1 even though Lecture 1 is Verified overall
+  const mixedEdge = graph.edges.find(e => e.kind === "cites" && e.from === `${course}/Wiki/Concept A.md` && e.to === srcA);
+  assert.ok(mixedEdge);
+  assert.deepEqual(mixedEdge.statuses, ["stale", "current"]);
+  assert.equal(graph.nodes.find(n => n.path === srcA)?.status, "verified");
+
+  // Missing cited source appears as missing-source node with missing edge
+  assert.equal(graph.nodes.find(n => n.path === srcDeleted)?.kind, "missing-source");
+  assert.deepEqual(
+    graph.edges.find(e => e.kind === "cites" && e.from === `${course}/Wiki/Concept B.md` && e.to === srcDeleted)?.statuses,
+    ["missing"],
+  );
+
+  // Cycle-safe blast radius traversal and zero disk reads during projection/focus
+  const blast = traceBlastRadius(graph, srcA);
+  assert.ok(blast.upstream.has(`${course}/Wiki/Concept A.md`));
+  assert.ok(blast.upstream.has(`${course}/Wiki/Concept B.md`));
+  assert.ok(blast.upstream.has(`${course}/Wiki/00 - GRAPH101 Wiki Index.md`));
+  assert.equal(defaultGraphFilter(report), "issues");
+  const staleProj = projectEvidenceGraph(graph, report, { filter: "stale", focus: srcA });
+  assert.equal(staleProj.mode, "graph");
+  assert.ok(staleProj.visibleNodes.some(n => n.path === srcA));
+  assert.ok(staleProj.visibleNodes.some(n => n.path === `${course}/Wiki/Concept A.md`));
+  assert.equal(readCount - readsBefore, 0, "projection and tracing must perform 0 disk reads");
+
+  // Corrupt state file -> graceful degradation (state_error, source status unknown, links still resolved)
+  await data.write(`${course}/Wiki/.wiki_state.json`, "{bad json");
+  await wiki.refresh(true);
+  const brokenState = await wiki.verifyWithGraph(course);
+  assert.ok(brokenState.report.state_error);
+  assert.equal(brokenState.graph.nodes.find(n => n.path === srcA)?.status, "unknown");
+  assert.ok(brokenState.graph.edges.some(e => e.kind === "navigates" && e.from === `${course}/Wiki/Concept A.md` && e.to === `${course}/Wiki/Concept B.md`));
+});
+
+void test("large 155-note course caps graph rendering at 40 nodes / 80 edges and paginates neighbors", async t => {
+  const data = await fixture();
+  t.after(data.close);
+  const course = "BIG101";
+  const sources: string[] = [];
+  for (let i = 1; i <= 155; i++) {
+    const p = `${course}/Lecture ${String(i).padStart(3, "0")}.md`;
+    sources.push(p);
+    await data.write(p, `# Lecture ${i}\nNote ${i}.`);
+  }
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const hubLinks = sources.slice(0, 60).map(p => `[[${p}]]`).join("\n");
+  await wiki.writePage(course, "00 - BIG101 Wiki Index.md", "# Index\n[[Hub Concept]]", undefined, null);
+  await wiki.writePage(course, "Hub Concept.md", `# Hub\n${hubLinks}`, sources.slice(0, 60), null);
+
+  const { report, graph } = await wiki.verifyWithGraph(course);
+  assert.ok(graph.nodes.length >= 157);
+  const hubPath = `${course}/Wiki/Hub Concept.md`;
+  const page1 = projectEvidenceGraph(graph, report, { filter: "all", focus: hubPath, page: 1 });
+  assert.equal(page1.mode, "summary");
+  assert.ok(page1.visibleNodes.length <= 40);
+  assert.ok(page1.visibleEdges.length <= 80);
+  assert.equal(page1.totalNeighbors, 61); // Index + 60 cited sources
+  assert.equal(page1.totalNeighborPages, 4); // ceil(61 / 20)
+  const page2 = projectEvidenceGraph(graph, report, { filter: "all", focus: hubPath, page: 2 });
+  assert.equal(page2.neighborPage, 2);
+  assert.notDeepEqual(page1.visibleNodes.map(n => n.path), page2.visibleNodes.map(n => n.path));
 });

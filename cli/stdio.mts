@@ -87,7 +87,14 @@ async function run() {
   const bridge = (values.standalone || values.course) ? null : await detectBridge(port, vaultHashes, process.env.COURSE_WIKI_TOKEN ?? "");
   const exclusions = values.exclude ?? settings.exclusions;
   const protocol = bridge ? null : new Protocol(new CourseWiki(store, exclusions, undefined, configDir, values.course ?? settings.courseFolders), () => Boolean(values["allow-write"]));
-  const handle = bridge ?? ((message: unknown) => protocol!.handle(message));
+  let negotiatedVersion: string | undefined;
+  const handle = bridge ?? (async (message: unknown) => {
+    const reply = await protocol!.handle(message, negotiatedVersion);
+    if (record(message) && message.method === "initialize" && record(reply) && "result" in reply && record(reply.result) && typeof reply.result.protocolVersion === "string") {
+      negotiatedVersion = reply.result.protocolVersion;
+    }
+    return reply;
+  });
   const input = runtime.readline.createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   for await (const line of input) {
     if (!line.trim()) continue;

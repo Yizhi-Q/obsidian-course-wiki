@@ -328,6 +328,8 @@ export class Sidebar extends ItemView {
     head.createEl("h3", { text: basename(info.path) });
     head.createSpan({ cls: `course-wiki-pill ${statusTone(info.role === "wiki" ? "linked" : "muted")}`, text: info.role });
     card.createDiv({ cls: "course-wiki-path", text: info.path });
+    const noteActions = card.createDiv({ cls: "course-wiki-actions" });
+    this.button(noteActions, "Trace this note", () => this.owner.openEvidenceGraph(info.course, { focus: info.path }));
 
     const group = (label: string, count: number) => {
       const details = card.createEl("details", { cls: "course-wiki-group" });
@@ -620,6 +622,7 @@ export class Sidebar extends ItemView {
 
         const actions = card.createDiv({ cls: "course-wiki-actions" });
         this.button(actions, "Check wiki", () => this.owner.verify(item.course));
+        this.button(actions, "View graph", () => this.owner.openEvidenceGraph(item.course));
         for (const [label, path] of [["Open Index", item.index_path], ["Open Coverage", item.coverage_path]] as const) {
           const button = this.button(actions, label, async () => { if (path) await this.owner.openNote(path); });
           button.disabled = !path;
@@ -647,7 +650,10 @@ export class Sidebar extends ItemView {
     const card = this.report.createDiv({ cls: "course-wiki-panel course-wiki-report-card" });
     const head = card.createDiv({ cls: "course-wiki-card-head" });
     head.createEl("h3", { text: report.display_name });
-    this.button(head, "Close", () => { this.report.empty(); return Promise.resolve(); });
+    const headActions = head.createDiv({ cls: "course-wiki-actions" });
+    const graphBtn = this.button(headActions, "View evidence graph", () => this.owner.openEvidenceGraph(report.course, { useCached: true }));
+    graphBtn.addClass("mod-cta");
+    this.button(headActions, "Close", () => { this.report.empty(); return Promise.resolve(); });
     if (report.state_error) card.createEl("p", { cls: "course-wiki-alert", text: report.state_error });
     if (!report.index_path) card.createEl("p", { cls: "course-wiki-muted", text: "Wiki Index is missing" });
     const noteLinks = (paths: string[]) => paths.map(path => ({ path, line: undefined, label: path }));

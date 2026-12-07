@@ -27,6 +27,47 @@ export interface ResolvedLink extends WikiLink {
   broken: boolean;
 }
 
+export type GraphNodeKind = "index" | "concept" | "source" | "missing-source";
+export type GraphEdgeKind = "navigates" | "links-source" | "cites";
+export type CitationEdgeStatus = "current" | "stale" | "missing";
+export type GraphNodeStatus =
+  | "index"
+  | "reachable"
+  | "orphan"
+  | "verified"
+  | "stale"
+  | "unreachable"
+  | "linked_only"
+  | "uncovered"
+  | "missing"
+  | "unknown";
+
+export interface GraphNode {
+  path: string;
+  label: string;
+  kind: GraphNodeKind;
+  role?: string;
+  status: GraphNodeStatus;
+  source_changed?: boolean;
+  page_edited?: boolean;
+  broken_links: number;
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  kind: GraphEdgeKind;
+  statuses?: CitationEdgeStatus[];
+}
+
+export interface EvidenceGraph {
+  course: string;
+  display_name: string;
+  state_error?: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
 export interface NativeLinks {
   destination: (link: WikiLink, source: string) => string | undefined;
   outgoing: (source: string) => WikiLink[];
@@ -425,7 +466,7 @@ export class LinkIndex {
     };
   }
 
-  async verify(course: Course) {
+  private async runVerify(course: Course, collectGraph: boolean) {
     const wiki = course.notes.filter(note => note.role === "wiki");
     const outgoing = new Map(await Promise.all(wiki.map(async note => [note.path, await this.outgoing(note)] as const)));
     const prefix = `${course.course}/Wiki/`;
@@ -443,7 +484,8 @@ export class LinkIndex {
         if (!link.broken && !link.embed && link.path && navigable.has(link.path) && !reachable.has(link.path)) pending.push(link.path);
       }
     }
-    const sourceHashes = new Map(course.notes.filter(isSource).map(note => [note.path, note.content_hash]));
+    const sourceNotes = course.notes.filter(isSource);
+    const sourceHashes = new Map(sourceNotes.map(note => [note.path, note.content_hash]));
     const linked = new Set<string>();
     const verified = new Set<string>();
     const stale = new Set<string>();
@@ -469,7 +511,8 @@ export class LinkIndex {
       covered[status].push(path);
     }
     const changes = pageChanges(course);
-    return {
+    const broken_links = wiki.flatMap(note => (outgoing.get(note.path) ?? []).filter(link => link.broken));
+    const report = {
       course: course.course,
       display_name: course.display_name,
       notes: course.notes.length,
@@ -477,7 +520,7 @@ export class LinkIndex {
       concept_pages: concepts.length,
       index_path: index?.path ?? null,
       coverage_path: outgoing.has(coverage) ? coverage : null,
-      broken_links: wiki.flatMap(note => (outgoing.get(note.path) ?? []).filter(link => link.broken)),
+      broken_links,
       orphan_pages: concepts.filter(note => !reachable.has(note.path)).map(note => note.path),
       uncovered_lectures: covered.uncovered_sources.filter(path => this.paths.get(normalize(path))?.role === "lecture"),
       ...covered,
@@ -485,5 +528,125 @@ export class LinkIndex {
       stale_pages: stalePages(course, changes),
       ...(course.state_error ? { state_error: course.state_error } : {}),
     };
+    if (!collectGraph) return { report, graph: undefined };
+
+    const brokenCounts = new Map<string, number>();
+    for (const link of broken_links) brokenCounts.set(link.source, (brokenCounts.get(link.source) ?? 0) + 1);
+    const sourceChangedSet = new Set(changes.source_changed);
+    const pageEditedSet = new Set(changes.page_edited);
+    const sourceStatus = new Map<string, GraphNodeStatus>();
+    if (!course.state_error) {
+      for (const path of covered.verified_sources) sourceStatus.set(path, "verified");
+      for (const path of covered.stale_sources) sourceStatus.set(path, "stale");
+      for (const path of covered.unreachable_sources) sourceStatus.set(path, "unreachable");
+      for (const path of covered.linked_only_sources) sourceStatus.set(path, "linked_only");
+      for (const path of covered.uncovered_sources) sourceStatus.set(path, "uncovered");
+    }
+
+    const nodes = new Map<string, GraphNode>();
+    const wikiNodes = index ? [index, ...concepts] : concepts;
+    const wikiNodePaths = new Set(wikiNodes.map(note => note.path));
+    if (index) {
+      nodes.set(index.path, {
+        path: index.path,
+        label: basename(index.path).replace(/\.md$/i, ""),
+        kind: "index",
+        role: index.role,
+        status: "index",
+        source_changed: sourceChangedSet.has(index.path),
+        page_edited: pageEditedSet.has(index.path),
+        broken_links: brokenCounts.get(index.path) ?? 0,
+      });
+    }
+    for (const concept of [...concepts].sort((a, b) => a.path.localeCompare(b.path))) {
+      nodes.set(concept.path, {
+        path: concept.path,
+        label: basename(concept.path).replace(/\.md$/i, ""),
+        kind: "concept",
+        role: concept.role,
+        status: reachable.has(concept.path) ? "reachable" : "orphan",
+        source_changed: sourceChangedSet.has(concept.path),
+        page_edited: pageEditedSet.has(concept.path),
+        broken_links: brokenCounts.get(concept.path) ?? 0,
+      });
+    }
+    for (const source of [...sourceNotes].sort((a, b) => a.path.localeCompare(b.path))) {
+      nodes.set(source.path, {
+        path: source.path,
+        label: basename(source.path).replace(/\.md$/i, ""),
+        kind: "source",
+        role: source.role,
+        status: course.state_error ? "unknown" : (sourceStatus.get(source.path) ?? "uncovered"),
+        broken_links: 0,
+      });
+    }
+
+    const navEdges = new Map<string, GraphEdge>();
+    const linkSourceEdges = new Map<string, GraphEdge>();
+    const citeEdges = new Map<string, { from: string; to: string; statuses: Set<CitationEdgeStatus> }>();
+
+    for (const note of wikiNodes) {
+      for (const link of outgoing.get(note.path) ?? []) {
+        if (link.broken || link.embed || !link.path || link.path === note.path) continue;
+        if (wikiNodePaths.has(link.path)) {
+          const key = `${note.path}\0${link.path}`;
+          if (!navEdges.has(key)) navEdges.set(key, { from: note.path, to: link.path, kind: "navigates" });
+        } else if (sourceHashes.has(link.path)) {
+          const key = `${note.path}\0${link.path}`;
+          if (!linkSourceEdges.has(key)) linkSourceEdges.set(key, { from: note.path, to: link.path, kind: "links-source" });
+        }
+      }
+      for (const [depPath, depHash] of pageDependencies(course.state.pages[note.path])) {
+        const status: CitationEdgeStatus = !sourceHashes.has(depPath) ? "missing" : sourceHashes.get(depPath) === depHash ? "current" : "stale";
+        if (status === "missing" && !nodes.has(depPath)) {
+          nodes.set(depPath, {
+            path: depPath,
+            label: basename(depPath).replace(/\.md$/i, ""),
+            kind: "missing-source",
+            status: "missing",
+            broken_links: 0,
+          });
+        }
+        const key = `${note.path}\0${depPath}`;
+        let entry = citeEdges.get(key);
+        if (!entry) {
+          entry = { from: note.path, to: depPath, statuses: new Set() };
+          citeEdges.set(key, entry);
+        }
+        entry.statuses.add(status);
+      }
+    }
+
+    const statusOrder: Record<CitationEdgeStatus, number> = { stale: 0, missing: 1, current: 2 };
+    const edges: GraphEdge[] = [
+      ...[...navEdges.values()].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
+      ...[...linkSourceEdges.values()].sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to)),
+      ...[...citeEdges.values()]
+        .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+        .map(entry => ({
+          from: entry.from,
+          to: entry.to,
+          kind: "cites" as const,
+          statuses: [...entry.statuses].sort((a, b) => statusOrder[a] - statusOrder[b]),
+        })),
+    ];
+
+    const graph: EvidenceGraph = {
+      course: course.course,
+      display_name: course.display_name,
+      ...(course.state_error ? { state_error: course.state_error } : {}),
+      nodes: [...nodes.values()],
+      edges,
+    };
+    return { report, graph };
+  }
+
+  async verify(course: Course) {
+    return (await this.runVerify(course, false)).report;
+  }
+
+  async verifyWithGraph(course: Course) {
+    const result = await this.runVerify(course, true);
+    return { report: result.report, graph: result.graph! };
   }
 }

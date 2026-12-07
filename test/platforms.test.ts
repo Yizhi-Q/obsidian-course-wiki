@@ -122,11 +122,13 @@ class Element {
   click() { if (!this.disabled) this.dispatch("click"); }
   select() { this.selected = true; }
   setText(text: string) { this.text = text; }
+  readonly style = { setProperty() {} };
   createEl(tag: string, options?: ElementOptions) {
     const child = new Element(tag, options);
     this.children.push(child);
     return child;
   }
+  createSvg(tag: string, options?: ElementOptions) { return this.createEl(tag, options); }
   createDiv(options?: ElementOptions) { return this.createEl("div", options); }
   createSpan(options?: ElementOptions) { return this.createEl("span", options); }
   addEventListener(event: string, handler: (event?: FixtureEvent) => void) { this.events.set(event, handler); }
@@ -183,30 +185,60 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
 
   class ItemView {
     readonly contentEl = new Element();
+    getViewType() { return ""; }
     async onOpen() {}
+    async onClose() {}
   }
-  let viewFactory: () => ItemView;
+  const viewFactories = new Map<string, () => ItemView>();
   const note = new MarkdownView(path => new TextDecoder().decode(files.get(path)).split(/\r\n|\n|\r/));
   const sidebar = {
     view: undefined as ItemView | undefined,
-    setViewState: async () => {
-      sidebar.view = viewFactory();
+    setViewState: async (state?: { type?: string }) => {
+      const type = state?.type ?? "course-wiki-sidebar";
+      sidebar.view = viewFactories.get(type)!();
       await sidebar.view.onOpen();
     },
+  };
+  const graphLeaves: {
+    view?: ItemView;
+    setViewState(state: { type: string }): Promise<void>;
+    openFile(file: TFile, options: unknown): Promise<void>;
+  }[] = [];
+  let mostRecentLeaf: { view: { getViewType?: () => string }; openFile(file: TFile, options: unknown): Promise<void> } = {
+    view: Object.assign(note, { getViewType: () => "markdown" }),
+    openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
   };
   let activeFile = lecture;
   const workspaceEvents = new Map<string, Listener>();
   const workspace = {
     onLayoutReady: (callback: Listener) => callback(),
     on: (event: string, callback: Listener) => workspaceEvents.set(event, callback),
-    getLeavesOfType: () => sidebar.view ? [sidebar] : [],
+    getLeavesOfType: (type?: string) => {
+      if (type === "course-wiki-graph") return graphLeaves.filter(leaf => leaf.view);
+      return sidebar.view ? [sidebar] : [];
+    },
     getRightLeaf: () => sidebar,
-    revealLeaf: async () => {},
+    getLeaf: () => {
+      const leaf = {
+        view: undefined as ItemView | undefined,
+        setViewState: async (state: { type: string }) => {
+          leaf.view = viewFactories.get(state.type)!();
+          await leaf.view.onOpen();
+          mostRecentLeaf = leaf as unknown as typeof mostRecentLeaf;
+        },
+        openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
+      };
+      graphLeaves.push(leaf);
+      return leaf;
+    },
+    revealLeaf: async (leaf: unknown) => {
+      const typed = leaf as { view?: { getViewType?: () => string }; openFile?: (file: TFile, options: unknown) => Promise<void> };
+      if (typed.view?.getViewType?.() === "course-wiki-graph") {
+        mostRecentLeaf = { view: typed.view, openFile: typed.openFile ?? (async () => {}) };
+      }
+    },
     getActiveFile: () => new TFile(activeFile),
-    getMostRecentLeaf: () => ({
-      view: note,
-      openFile: async (file: TFile, options: unknown) => { note.opened = { file, options }; },
-    }),
+    getMostRecentLeaf: () => mostRecentLeaf,
   };
   const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
   const folderAt = (path: string): TFolder => new TFolder(path, () => [
@@ -297,7 +329,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
         llm: { baseUrl: "https://example.invalid/v1", model: "fixture", apiKey: "demo-key" },
       };
     }
-    registerView(_type: string, callback: () => ItemView) { viewFactory = callback; }
+    registerView(type: string, callback: () => ItemView) { viewFactories.set(type, callback); }
     addStatusBarItem() {
       assert.ok(desktop, "Desktop status bar on mobile");
       return new Element();
@@ -305,9 +337,10 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     registerDomEvent() {}
     registerEvent() {}
     addSettingTab(tab: typeof settingsTab) { settingsTab = tab; }
-    addCommand(command: { id: string; callback?: Listener }) {
+    addCommand(command: { id: string; callback?: Listener; checkCallback?: (checking: boolean) => boolean }) {
       commands.push(command.id);
       if (command.callback) commandActions.set(command.id, command.callback);
+      else if (command.checkCallback) commandActions.set(command.id, () => { command.checkCallback!(false); });
     }
   }
   class PluginSettingTab {
@@ -391,7 +424,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     AbortController, AbortSignal, TextEncoder, TextDecoder, URL, Headers, atob, btoa, setTimeout, clearTimeout,
   };
   return {
-    context, module, commands, files, notices, imports, requests, sidebar, note, vault, flushTimers, reads, listings, listeners, metadata,
+    context, module, commands, files, notices, imports, requests, sidebar, graphLeaves, note, vault, flushTimers, reads, listings, listeners, metadata,
     setActiveFile: (path: string) => { activeFile = path; workspaceEvents.get("file-open")?.(); },
     openedSettings, commandActions, picker: () => pickers.at(-1)!,
     setReadHook: (hook?: (path: string) => Promise<void>) => { readHook = hook; },
@@ -947,6 +980,66 @@ void test("Courses tab explains citation coverage and guides zero-wiki folders w
   } finally {
     plugin.settings.mcpEnabled = false;
     await plugin.restartServer();
+    plugin.onunload();
+  }
+});
+
+void test("Evidence Provenance Graph opens from report with zero extra reads, traces stale impact on mobile, and preserves graph leaf when opening notes", async () => {
+  const app = fixtureApp(false);
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    await plugin.wiki.writePage("DEMO101", "Vision.md", "# Vision\n[[Lecture 1]]", [lecture]);
+    await plugin.wiki.writePage("DEMO101", "00 - DEMO101 Wiki Index.md", "# Index\n[[Vision]]");
+    // Modify lecture so Vision's citation becomes stale
+    app.files.set(lecture, new TextEncoder().encode("# Vision\nChanged after wiki citation."));
+    app.listeners.get("modify")?.(new TFile(lecture));
+    app.flushTimers();
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    await plugin.verify("DEMO101");
+    const sidebarEl = app.sidebar.view!.contentEl;
+    const viewGraphBtn = sidebarEl.descendants().find(el => el.tag === "button" && el.text === "View evidence graph")!;
+    assert.ok(viewGraphBtn);
+
+    const readsBeforeOpen = app.reads.length;
+    viewGraphBtn.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.reads.length, readsBeforeOpen, "Opening graph from verify report must trigger 0 extra disk reads");
+
+    const graphLeaf = app.graphLeaves.find(leaf => leaf.view?.getViewType() === "course-wiki-graph")!;
+    assert.ok(graphLeaf && graphLeaf.view);
+    const graphEl = graphLeaf.view.contentEl;
+    // Defaults to Issues only because lecture is stale and lab is uncovered
+    const issuesBtn = graphEl.descendants().find(el => el.tag === "button" && el.text === "Issues only")!;
+    assert.equal(issuesBtn.hasClass("is-active"), true);
+
+    // Click lecture node to trace upstream affected Vision page, then click Open note -> preserves graph leaf!
+    const lectureNode = graphEl.descendants().find(el => el.tag === "button" && el.options.attr?.["data-path"] === lecture)!;
+    assert.ok(lectureNode);
+    lectureNode.click();
+    assert.ok(graphEl.descendants().some(el => el.text.includes("DEMO101/Wiki/Vision.md · cites (stale)")));
+
+    const openBtn = graphEl.descendants().find(el => el.tag === "button" && el.text === "Open note")!;
+    assert.ok(openBtn);
+    openBtn.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.note.opened?.file.path, lecture);
+    assert.equal(graphLeaf.view.getViewType(), "course-wiki-graph", "Graph leaf must remain open when jumping to a note");
+
+    // Trace this note from This note tab & command palette reuse the existing graph leaf
+    const traceBtn = sidebarEl.descendants().find(el => el.tag === "button" && el.text === "Trace this note")!;
+    assert.ok(traceBtn);
+    traceBtn.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.graphLeaves.filter(leaf => leaf.view?.getViewType() === "course-wiki-graph").length, 1);
+
+    app.commandActions.get("open-evidence-graph")?.();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(app.graphLeaves.filter(leaf => leaf.view?.getViewType() === "course-wiki-graph").length, 1);
+    assert.equal(app.imports.every(id => id === "obsidian"), true, "Mobile bundle must load zero Node modules");
+  } finally {
     plugin.onunload();
   }
 });

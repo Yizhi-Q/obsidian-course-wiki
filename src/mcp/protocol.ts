@@ -39,11 +39,82 @@ const paramsSchema = (properties: Record<string, Schema>, required: string[] = [
 const readOnlyAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const writeAnnotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
 
-export const tools = [
+type OutputSchema = Record<string, unknown>;
+const stringArray: OutputSchema = { type: "array", items: { type: "string" } };
+const resolvedLinkOutput: OutputSchema = {
+  type: "object",
+  properties: {
+    source: { type: "string" },
+    target: { type: "string" },
+    path: { anyOf: [{ type: "string" }, { type: "null" }] },
+    line: { type: "integer" },
+    embed: { type: "boolean" },
+    broken: { type: "boolean" },
+    heading: { type: "string" },
+    block: { type: "string" },
+    alias: { type: "string" },
+  },
+  required: ["source", "target", "path", "line", "embed", "broken"],
+  additionalProperties: true,
+};
+const changeReportOutput: OutputSchema = {
+  type: "object",
+  properties: {
+    course: { type: "string" },
+    added: stringArray,
+    modified: stringArray,
+    deleted: stringArray,
+    stale: stringArray,
+    source_changed: stringArray,
+    page_edited: stringArray,
+    state_error: { type: "string" },
+  },
+  required: ["course", "added", "modified", "deleted", "stale", "source_changed", "page_edited"],
+  additionalProperties: true,
+};
+
+interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Schema;
+  outputSchema?: OutputSchema;
+  annotations: typeof readOnlyAnnotations | typeof writeAnnotations;
+}
+
+export const tools: ToolDefinition[] = [
   {
     name: "wiki_list_courses",
-    description: "List indexed course or knowledge-base roots with note, Wiki, table, and summary change counts. Call first to discover valid vault-relative course IDs for other wiki_* tools. Returns {items:[{course,display_name,notes,wiki_pages,tables,added,modified,deleted,stale,source_changed,page_edited,state_error?}]}. Use wiki_scan_changes when you need concrete changed file paths.",
+    description: "List indexed course or knowledge-base roots with note, Wiki, table, and summary change counts. Call first to discover valid vault-relative course IDs for other wiki_* tools. Returns {items:[{course,display_name,notes,markdown_bytes,wiki_pages,table_count,added,modified,deleted,stale,source_changed,page_edited,state_error?}]}. Use wiki_scan_changes when you need concrete changed file paths.",
     inputSchema: paramsSchema({}),
+    outputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              course: { type: "string" },
+              display_name: { type: "string" },
+              notes: { type: "integer" },
+              markdown_bytes: { type: "integer" },
+              wiki_pages: { type: "integer" },
+              table_count: { type: "integer" },
+              added: { type: "integer" },
+              modified: { type: "integer" },
+              deleted: { type: "integer" },
+              stale: { type: "integer" },
+              source_changed: { type: "integer" },
+              page_edited: { type: "integer" },
+              state_error: { type: "string" },
+            },
+            required: ["course", "display_name", "notes", "markdown_bytes", "wiki_pages", "table_count", "added", "modified", "deleted", "stale", "source_changed", "page_edited"],
+            additionalProperties: true,
+          },
+        },
+      },
+      required: ["items"],
+    },
     annotations: readOnlyAnnotations,
   },
   {
@@ -52,6 +123,21 @@ export const tools = [
     inputSchema: paramsSchema({
       course: string("Optional vault-relative root path from wiki_list_courses (e.g. 'ML-101' or 'Courses/CS101'). Omit to scan all indexed roots."),
     }),
+    outputSchema: {
+      type: "object",
+      properties: {
+        items: { type: "array", items: changeReportOutput },
+        course: { type: "string" },
+        added: stringArray,
+        modified: stringArray,
+        deleted: stringArray,
+        stale: stringArray,
+        source_changed: stringArray,
+        page_edited: stringArray,
+        state_error: { type: "string" },
+      },
+      additionalProperties: true,
+    },
     annotations: readOnlyAnnotations,
   },
   {
@@ -65,6 +151,34 @@ export const tools = [
       mode: { type: "string", maxLength: 8192, enum: ["auto", "exact", "keyword"], description: "Matching strategy: 'auto' (default: normalized phrase and keyword ranking), 'exact' (case-sensitive literal match at physical lines), or 'keyword' (term-ranked paragraph search)." },
       limit: integer("Maximum hits to return (1-100, default 12).", 100),
     }, ["query"]),
+    outputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              evidence_id: { type: "string" },
+              path: { type: "string" },
+              course: { type: "string" },
+              role: { type: "string" },
+              heading: { anyOf: [{ type: "string" }, { type: "null" }] },
+              line_start: { type: "integer" },
+              line_end: { type: "integer" },
+              excerpt: { type: "string" },
+              content_hash: { type: "string" },
+              freshness: { type: "string", enum: ["current", "stale"] },
+              table_index: { type: "integer" },
+              cited_sources: { type: "array", items: { type: "object", additionalProperties: true } },
+            },
+            required: ["evidence_id", "path", "course", "role", "heading", "line_start", "line_end", "excerpt", "content_hash", "freshness"],
+            additionalProperties: true,
+          },
+        },
+      },
+      required: ["items"],
+    },
     annotations: readOnlyAnnotations,
   },
   {
@@ -81,6 +195,25 @@ export const tools = [
       char_offset: offset("0-based UTF-16 character offset for paging a long single line; pass previous next_char_offset with the same content_hash or evidence_id."),
       max_chars: integer("Maximum character budget for this read (1-48000).", 48_000),
     }),
+    outputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        freshness: { type: "string", enum: ["current", "stale", "gone"] },
+        content_hash: { type: "string" },
+        evidence_id: { type: "string" },
+        reason: { type: "string" },
+        heading: { anyOf: [{ type: "string" }, { type: "null" }] },
+        line_start: { type: "integer" },
+        line_end: { type: "integer" },
+        text: { type: "string" },
+        next_line: { type: "integer" },
+        char_offset: { type: "integer" },
+        next_char_offset: { type: "integer" },
+      },
+      required: ["path", "freshness"],
+      additionalProperties: true,
+    },
     annotations: readOnlyAnnotations,
   },
   {
@@ -102,6 +235,16 @@ export const tools = [
     inputSchema: paramsSchema({
       path: string("Exact vault-relative Markdown path of an indexed note (e.g. 'ML-101/Wiki/Optimization & Generalization.md')."),
     }, ["path"]),
+    outputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        outgoing: { type: "array", items: resolvedLinkOutput },
+        backlinks: { type: "array", items: resolvedLinkOutput },
+        embeds: { type: "array", items: resolvedLinkOutput },
+      },
+      required: ["path", "outgoing", "backlinks", "embeds"],
+    },
     annotations: readOnlyAnnotations,
   },
   {
@@ -132,6 +275,16 @@ export const tools = [
         },
       },
     }, ["course", "relative_path", "content"]),
+    outputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        content_hash: { type: "string" },
+        cited_sources: stringArray,
+        section_id: { type: "string" },
+      },
+      required: ["path", "content_hash", "cited_sources"],
+    },
     annotations: writeAnnotations,
   },
   {
@@ -140,9 +293,41 @@ export const tools = [
     inputSchema: paramsSchema({
       course: string("Vault-relative root path from wiki_list_courses to audit."),
     }, ["course"]),
+    outputSchema: {
+      type: "object",
+      properties: {
+        course: { type: "string" },
+        display_name: { type: "string" },
+        notes: { type: "integer" },
+        wiki_pages: { type: "integer" },
+        concept_pages: { type: "integer" },
+        index_path: { anyOf: [{ type: "string" }, { type: "null" }] },
+        coverage_path: { anyOf: [{ type: "string" }, { type: "null" }] },
+        broken_links: { type: "array", items: resolvedLinkOutput },
+        orphan_pages: stringArray,
+        uncovered_lectures: stringArray,
+        verified_sources: stringArray,
+        stale_sources: stringArray,
+        unreachable_sources: stringArray,
+        linked_only_sources: stringArray,
+        uncovered_sources: stringArray,
+        source_changed: stringArray,
+        page_edited: stringArray,
+        stale_pages: stringArray,
+        state_error: { type: "string" },
+      },
+      required: [
+        "course", "display_name", "notes", "wiki_pages", "concept_pages", "index_path", "coverage_path",
+        "broken_links", "orphan_pages", "uncovered_lectures", "verified_sources", "stale_sources",
+        "unreachable_sources", "linked_only_sources", "uncovered_sources", "source_changed", "page_edited", "stale_pages",
+      ],
+      additionalProperties: true,
+    },
     annotations: readOnlyAnnotations,
   },
 ];
+
+const supportsStructuredOutput = (protocolVersion?: string) => protocolVersion !== "2025-03-26";
 
 export const rpcError = (id: Id, code: number, message: string) => ({ jsonrpc: "2.0" as const, id, error: { code, message } });
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -184,7 +369,7 @@ export class Protocol {
     this.allowWrite = allowWrite;
   }
 
-  async handle(message: unknown) {
+  async handle(message: unknown, protocolVersion?: string) {
     if (record(message) && message.jsonrpc === "2.0" && !Object.hasOwn(message, "method") && Object.hasOwn(message, "id") &&
       (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) return undefined;
     if (!record(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string" ||
@@ -209,7 +394,12 @@ export class Protocol {
             instructions: "Local-first Obsidian evidence index. Query workflow: call wiki_list_courses to discover roots, wiki_search to locate passages or tables, then wiki_read_evidence or wiki_read_table to verify exact lines and complete rows before citing vault-relative paths and 1-based line ranges. Maintenance workflow: call wiki_scan_changes, inspect changed sources and edited Wiki pages, write updates with wiki_write_page using expected_page_hash and cited_sources when writes are enabled, then audit with wiki_verify.",
           });
         case "ping": return result({});
-        case "tools/list": return result({ tools });
+        case "tools/list": {
+          const structured = supportsStructuredOutput(protocolVersion);
+          return result({
+            tools: structured ? tools : tools.map(({ outputSchema: _omit, ...tool }) => tool),
+          });
+        }
         case "prompts/list": return result({ prompts });
         case "prompts/get": {
           if (typeof params.name !== "string" || (params.arguments !== undefined && !record(params.arguments))) return rpcError(id, -32602, "Invalid prompt params");
@@ -247,7 +437,8 @@ export class Protocol {
             const json = JSON.stringify(structuredContent);
             const content = [{ type: "text", text: json }];
             ok = true;
-            return result(tool.name === "wiki_read_table" && json.length > 12_000 ? { content } : { content, structuredContent });
+            const omitStructured = !supportsStructuredOutput(protocolVersion) || (tool.name === "wiki_read_table" && json.length > 12_000);
+            return result(omitStructured ? { content } : { content, structuredContent });
           } catch (error) {
             return result({ isError: true, content: [{ type: "text", text: errorMessage(error) }] });
           } finally {

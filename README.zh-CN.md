@@ -76,7 +76,8 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 - **This note 标签页**：随你当前阅读的笔记动态切换：
   - 阅读**原始笔记**时：展示覆盖状态（`Verified` / `Stale` / `Linked only` / `Unreachable` / `Uncovered`）、引用它的 Wiki 页面（**Cited by**），以及可一键选中整张含表头原表的 **Tables** 列表。
   - 阅读 **Wiki 页面**时：列出所有 **Registered sources** 的 `current` / `stale` / `missing` 状态，点击直达对应标题或 block。
-- **Courses 标签页**：以卡片形式展示每个知识根目录的 **Verified 覆盖率进度条**、非零问题徽章（全部健康时显示 `All clear`）、**Open Index** / **Open Coverage** 快捷入口、自动隐藏空分组的体检报告，以及可选的 **Compile changes**（BYOK 编译）。
+- **Courses 标签页**：以卡片形式展示每个知识根目录的**当前引用覆盖进度条**、零 Wiki 目录的首次编译 Prompt 引导、非零问题徽章（全部健康时显示 `All clear`）、**View graph** / **Open Index** / **Open Coverage** 快捷入口、自动隐藏空分组的体检报告，以及可选的 **Compile changes**（BYOK 编译）。
+- **Evidence Provenance Graph 证据血缘图（主编辑区）**：运行 **Check wiki** 后点 **View evidence graph**（或在 `Courses` 点 **View graph**、在 `This note` 点 **Trace this note**、或命令面板运行 **Open evidence graph for current course**），以 `Wiki Index → 概念页 → 原始资料` 三栏分层有向图直观查看绿（当前）/ 橙（已过期）/ 红虚线（缺失）引用关系；点选任意变更原文即可高亮受影响的上游 Wiki 页面并在保留图谱标签页的前提下直达笔记。支持 150+ 篇大库自动分页与移动端窄屏纵向浏览。
 - **自定义嵌套根目录**：默认自动发现顶层 Markdown 文件夹；在 **Settings → Evidence Wiki MCP → Course folders → Browse folders** 中可逐层模糊搜索并添加多个嵌套目录，实时预览笔记数和 `<root>/Wiki/` 输出路径。
 
 ---

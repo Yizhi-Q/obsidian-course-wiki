@@ -13,6 +13,8 @@ import { requestChat } from "./chat-request.ts";
 import { loadHttpRuntime } from "./desktop-http.ts";
 import { ObsidianVaultStore } from "./vault-store.ts";
 import { Sidebar, sidebarType } from "./sidebar-view.ts";
+import { EvidenceGraphView, graphType } from "./graph-view.ts";
+import type { GraphFilter, VerifySnapshot } from "../core/evidence-graph.ts";
 import { testMcp } from "../mcp/self-test.ts";
 
 export default class CourseWikiPlugin extends Plugin {
@@ -29,6 +31,7 @@ export default class CourseWikiPlugin extends Plugin {
   private refreshTimer?: number;
   private readonly changedPaths = new Map<string, VaultChange>();
   private readonly metadataPaths = new Set<string>();
+  private readonly graphSnapshots = new Map<string, { wiki: CourseWiki; snapshot: VerifySnapshot }>();
   private refreshing?: Promise<void>;
   private healthQueue = Promise.resolve();
   private settingsQueue = Promise.resolve();
@@ -63,6 +66,7 @@ export default class CourseWikiPlugin extends Plugin {
     }
     this.renderStatus();
     this.registerView(sidebarType, (leaf: WorkspaceLeaf) => new Sidebar(leaf, this));
+    this.registerView(graphType, (leaf: WorkspaceLeaf) => new EvidenceGraphView(leaf, this));
     this.app.workspace.onLayoutReady(() => {
       if (this.disposed) return;
       const changed = (path: string, subtree: boolean, removed = false) => {
@@ -99,6 +103,11 @@ export default class CourseWikiPlugin extends Plugin {
     this.addCommand({ id: "verify-current-course", name: "Check wiki for current course", checkCallback: checking => {
       const course = this.activeCourse();
       if (course && !checking) void this.verify(course);
+      return Boolean(course);
+    } });
+    this.addCommand({ id: "open-evidence-graph", name: "Open evidence graph for current course", checkCallback: checking => {
+      const course = this.activeCourse();
+      if (course && !checking) void this.openEvidenceGraph(course);
       return Boolean(course);
     } });
     this.addCommand({ id: "compile-current-course", name: "Compile wiki for current course", checkCallback: checking => {
@@ -265,8 +274,40 @@ export default class CourseWikiPlugin extends Plugin {
   }
 
   updateSidebars(affected?: ReadonlySet<string>) {
+    if (!affected) this.graphSnapshots.clear();
+    else for (const course of affected) this.graphSnapshots.delete(course);
     for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
       if (leaf.view instanceof Sidebar) void leaf.view.refreshHealth(affected);
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType(graphType)) {
+      if (leaf.view instanceof EvidenceGraphView) void leaf.view.refreshIfAffected(affected);
+    }
+  }
+
+  async getGraphSnapshot(course: string, useCached = true) {
+    await this.flushChanges();
+    const wiki = this.wiki;
+    const cached = useCached ? this.graphSnapshots.get(course) : undefined;
+    if (cached && cached.wiki === wiki) return cached.snapshot;
+    const snapshot = await wiki.verifyWithGraph(course);
+    if (this.wiki === wiki) this.graphSnapshots.set(course, { wiki, snapshot });
+    return snapshot;
+  }
+
+  async openEvidenceGraph(course: string, options?: { filter?: GraphFilter; focus?: string; useCached?: boolean }) {
+    try {
+      const snapshot = await this.getGraphSnapshot(course, options?.useCached ?? true);
+      let leaf = this.app.workspace.getLeavesOfType(graphType)[0];
+      if (!leaf) {
+        leaf = this.app.workspace.getLeaf("tab");
+        await leaf.setViewState({ type: graphType, active: true });
+      }
+      await this.app.workspace.revealLeaf(leaf);
+      if (leaf.view instanceof EvidenceGraphView) leaf.view.showSnapshot(snapshot, options);
+      return leaf.view instanceof EvidenceGraphView ? leaf.view : undefined;
+    } catch (error) {
+      new Notice(`Could not open evidence graph: ${errorMessage(error)}`);
+      return undefined;
     }
   }
 
@@ -327,7 +368,8 @@ export default class CourseWikiPlugin extends Plugin {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) { new Notice("Source note has moved or been deleted"); return; }
     try {
-      const leaf = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit) ?? this.app.workspace.getLeaf("tab");
+      const recent = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit);
+      const leaf = recent && recent.view.getViewType() !== graphType ? recent : this.app.workspace.getLeaf("tab");
       await leaf.openFile(file, start === undefined ? { active: true } : { active: true, state: { mode: "source" }, eState: { line: start - 1 } });
       if (start !== undefined && leaf.view instanceof MarkdownView) {
         const editor: Editor | undefined = leaf.view.editor;
@@ -343,11 +385,10 @@ export default class CourseWikiPlugin extends Plugin {
 
   async verify(course: string) {
     try {
-      await this.flushChanges();
-      const report = await this.wiki.verify(course);
+      const snapshot = await this.getGraphSnapshot(course, false);
       await this.openSidebar();
       for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
-        if (leaf.view instanceof Sidebar) leaf.view.showReport(report);
+        if (leaf.view instanceof Sidebar) leaf.view.showReport(snapshot.report);
       }
     } catch (error) { new Notice(`Course Wiki check failed: ${errorMessage(error)}`); }
   }

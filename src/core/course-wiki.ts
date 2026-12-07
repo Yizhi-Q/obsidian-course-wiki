@@ -206,6 +206,11 @@ export class CourseWiki {
     return this.linkIndex().verify(current);
   }
 
+  async verifyWithGraph(course: string) {
+    const current = this.findCourse(course);
+    return this.linkIndex().verifyWithGraph(current);
+  }
+
   writePage(course: string, relativePath: string, content: string, citations?: (string | Citation)[], expectedPageHash?: string | null, options?: WriteOptions) {
     return this.enqueue(async () => {
       if (!this.lastScan) await this.scan();

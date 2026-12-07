@@ -77,7 +77,8 @@ Open **Evidence Wiki MCP: Open sidebar** (or assign a hotkey to **Evidence Wiki 
 - **This note Tab**: Context card for whichever indexed note you are reading:
   - On a **source note**: displays its coverage badge (`Verified`, `Stale`, `Linked only`, `Unreachable`, `Uncovered`), **Cited by** wiki links, and **Tables** that select the entire Markdown table (including headers) in the editor.
   - On a **wiki page**: lists every **Registered source** with `current` / `stale` / `missing` status and direct heading/block navigation.
-- **Courses Tab**: Shows per-root **Verified coverage progress bars**, non-zero issue badges (`All clear` when clean), **Open Index** / **Open Coverage** shortcuts, clickable health reports that hide empty sections, and optional **Compile changes** (BYOK).
+- **Courses Tab**: Shows per-root **current-citation coverage progress bars**, zero-Wiki onboarding with a ready-to-copy prompt, non-zero issue badges (`All clear` when clean), **View graph** / **Open Index** / **Open Coverage** shortcuts, clickable health reports that hide empty sections, and optional **Compile changes** (BYOK).
+- **Evidence Provenance Graph (Main Pane)**: After running **Check wiki** (or clicking **View graph** / **Trace this note** / **Evidence Wiki MCP: Open evidence graph for current course**), inspect a layered `Index → Concept Pages → Source Notes` graph with color-coded `current`, `stale`, and `missing` citation edges. Click any changed source to highlight every affected Wiki page upstream and open it without closing the graph. Scales cleanly to 150+ notes with 1-hop pagination and stacks vertically on mobile.
 - **Custom Nested Folders**: By default every top-level Markdown folder is indexed. To target specific nested roots, open **Settings → Evidence Wiki MCP → Course folders → Browse folders**, pick folders with fuzzy search, preview counts and `<root>/Wiki/` paths, and click **Apply course folders**.
 
 ---
