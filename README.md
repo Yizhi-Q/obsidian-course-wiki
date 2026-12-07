@@ -152,6 +152,8 @@ npm run acceptance:vault -- --deployment-check
 
 CI runs on Ubuntu and Windows with Node.js 20 and 24. The tests exercise CRLF evidence, Windows path handling, and the built plugin in a simulated mobile environment without Node APIs. Acceptance creates a temporary sample vault, exercises the bundled stdio server, verifies complete source-table retrieval, and checks for unintended file changes. To check indexing and MCP against your own vault in read-only mode, run `npm run acceptance:vault -- --vault "/path/to/Vault"` after building.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules, Obsidian review standards, and pull request guidelines.
+
 ## License and credits
 
 Course Wiki is licensed under [Apache License 2.0](LICENSE). It is an independent TypeScript implementation inspired by the Apache-2.0 project [jonex-wiki](https://github.com/yuezhiai/jonex-wiki). See [NOTICE](NOTICE) for attribution.

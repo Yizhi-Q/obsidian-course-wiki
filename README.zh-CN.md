@@ -152,6 +152,8 @@ npm run acceptance:vault -- --deployment-check
 
 CI 在 Ubuntu 和 Windows 上分别覆盖 Node.js 20 与 24。测试集涵盖 CRLF 行尾证据定位、Windows 路径规范化，以及在无 Node API 的模拟移动端环境中运行构建后的插件。验收脚本会创建临时示例 Vault，验证打包后的 stdio 服务、完整源表格回读，并核对无意外文件改动。如需针对你自己的 Vault 做只读验收，构建后运行 `npm run acceptance:vault -- --vault "/path/to/Vault"`。
 
+架构约束、Obsidian 审查规范与 PR 提交流程请参见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 开源许可与致谢
 
 Course Wiki 采用 [Apache License 2.0](LICENSE) 开源许可。本项目为独立的 TypeScript 实现，设计灵感源自 Apache-2.0 开源项目 [jonex-wiki](https://github.com/yuezhiai/jonex-wiki)，署名详情见 [NOTICE](NOTICE)。
