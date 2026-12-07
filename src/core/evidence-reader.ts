@@ -66,8 +66,11 @@ export class EvidenceReader {
     this.stale = stale;
   }
 
-  private async load(input: EvidenceInput) {
+  private async load(input: EvidenceInput, offset = 0) {
     const reference = input.evidence_id ? decodeEvidence(input.evidence_id) : undefined;
+    if (offset > 0 && !reference && input.content_hash === undefined) {
+      throw new Error("Continue with the previous content_hash or evidence_id");
+    }
     const requested = input.path ? relativePath(input.path) : undefined;
     const path = reference?.path ?? requested;
     if (!path) throw new Error("Provide evidence_id or path");
@@ -87,7 +90,7 @@ export class EvidenceReader {
   }
 
   async read(input: EvidenceInput) {
-    const data = await this.load(input);
+    const data = await this.load(input, input.char_offset);
     if (!("parsed" in data) || !data.parsed) return data;
     const { parsed, reference, path, content_hash, freshness } = data;
     // Old offsets are not used against a different version.
@@ -136,7 +139,7 @@ export class EvidenceReader {
   }
 
   async table(input: TableInput) {
-    const data = await this.load(input);
+    const data = await this.load(input, input.row_start);
     if (!("parsed" in data) || !data.parsed) return data;
     const { parsed, reference, path, content_hash, freshness } = data;
     if (reference && reference.content_hash !== content_hash) return { path, content_hash, freshness, reason: "Source changed. Search again or read by path." };

@@ -4,11 +4,19 @@
 
 Course Wiki 用于在 Obsidian 本地索引你的课程笔记。你可以通过侧边栏检索讲义、实验、复习笔记和课程 Wiki 页面，并直接跳转到原始 Markdown 的对应行号；同一套本地索引也会通过 Model Context Protocol（MCP）开放给外部大模型助手，让客户端能够按精确行号回读原文证据，并获取完整的 Markdown 表格。
 
-默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中每行输入一个 Vault 相对路径，例如 `Courses/CS101` 或 `2026/CS101`，再点击 **Apply course folders**。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、文件名和 frontmatter 自动分类笔记角色，用正文标题定位章节，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
+默认将含 Markdown 笔记的顶层目录识别为课程。可在 **Settings → Course Wiki → Course folders** 中点击 **Browse folders**，逐层输入关键词筛选文件夹，进入目标目录后选择 **Use this folder**。可以重复添加课程，也可以每行粘贴一个 Vault 相对路径。核对预览后点击 **Apply course folders** 生效。实时预览会显示课程名、根路径、笔记数和 Wiki 输出目录。设置后仅索引指定的课程根目录，每门课写入自己的 `<courseRoot>/Wiki/`。清空列表即可恢复自动发现。索引器会根据路径、文件名和 frontmatter 自动分类笔记角色，用正文标题定位章节，并在原文发生变动时标记过期证据。在命令面板中打开 **Course Wiki: Open sidebar** 即可进行中英双语检索、筛选表格结果、查看各门课的 Wiki 健康度；在桌面端，侧边栏还提供可手动复制的 MCP 配置。
 
-**1.0.0** 将侧栏升级为课程工作台。用 **Course Wiki: Focus course search** 直接聚焦搜索。默认跟随当前笔记所在课程，可切换到任意课程或 **All courses**，再按 Wiki、Lecture、Quiz、Lab、Revision、Table 和 Frontmatter Tag 筛选。结果展示章节和高亮命中词，支持方向键与 Enter。点击时会核对文件版本，必要时重新定位。Wiki 命中可直达核对来源，过期引用会提供最新原文入口。课程卡片提供 **Open Index** 和 **Open Coverage**，体检报告中的路径可直接打开。
+用 **Course Wiki: Focus course search** 直接聚焦搜索。默认跟随当前笔记所在课程，可切换到任意课程或 **All courses**，再按 Wiki、Lecture、Quiz、Lab、Revision、Table 和 Frontmatter Tag 筛选。结果展示章节和高亮命中词，支持方向键与 Enter。点击时会核对文件版本，必要时重新定位。Wiki 命中可直达核对来源，过期引用会提供最新原文入口。课程卡片提供 **Open Index** 和 **Open Coverage**，体检报告中的路径可直接打开。
+
+### 用 1.1 侧栏阅读当前笔记
+
+打开讲义，在 **This note** 中查看与课程体检一致的覆盖状态。点 **Cited by** 下的页面可查看登记过这篇讲义的 Wiki 引用。点 **Tables** 下的表格可在编辑器中选中含表头的整张原表。如果列表显示后原文有改动，列表会刷新，请再选一次表格。
+
+打开 Wiki 页面后，**Registered sources** 列出登记的来源及状态。点击当前或已过期的来源会打开最新原文，有对应标题或 block 时会定位到那里。缺失的来源会显示路径。即使搜索固定在另一门课，卡片也会跟随当前笔记切换。打开索引以外的文件时，卡片自动隐藏。
 
 `auto` 和 `keyword` 会联合匹配同一章节内的段落、标题、表格和双语 `aliases`，支持明确写出的缩写、短语首字母以及 `λ` / `\lambda`、`∇` / `\nabla` 等数学符号映射。`mode: "exact"` 按原文大小写逐字查找，保留 1-based 物理行号。笔记修改、移动或删除时增量更新索引。
+
+分页读取长行或表格时，非零的 `char_offset` 或 `row_start` 需要搭配上一页返回的 `content_hash` 或 `evidence_id`。如果原文已经变化，请从当前版本重新读取。
 
 MCP 客户端可区分 `source_changed` 和 `page_edited`。更新已有页面时，将读取到的目标页 `content_hash` 作为 `expected_page_hash` 传入。创建页面时传入 `null`。发生冲突时，重新读取并合并后再写入。
 
@@ -24,6 +32,7 @@ MCP 客户端可区分 `source_changed` 和 `page_edited`。更新已有页面�
 - Course Wiki **零遥测、零云端同步**。索引、搜索、证据读取与健康检查全部在本地完成。
 - Course Wiki **从不读取或写入系统剪贴板**。点击侧边栏的 **HTTP config** 或 **Stdio config** 会在侧边栏中展示已全选的只读配置框，由你手动按 `Ctrl+C` / `Cmd+C` 复制。
 - 桌面端内置的 Streamable HTTP MCP 服务仅绑定本机回环地址 `127.0.0.1`。默认开启，可在插件设置中关闭；也可设置 Bearer Token 限制本机客户端访问。MCP 默认只读。
+- 展开桌面 MCP 状态条，**Recent tool calls** 会显示内置服务最近完成的 20 次已知工具调用，包含 stdio bridge 转发的调用。每条记录仅含完成时间、工具名、成功或失败状态及耗时。日志只保存在内存中，插件卸载或重载时清空。独立 CLI 的调用不进入此日志。
 - 自带密钥（BYOK）编译功能**默认关闭**。仅当你在 Course Wiki 设置中填写 OpenAI 兼容的 API Base URL、API Key 和模型，并手动触发 **Compile changes** 或 **Course Wiki: Compile wiki for current course** 时，插件才会将待编译源笔记的 Markdown 正文、Vault 相对路径、笔记角色与编译提示词发送至你配置的服务商。API Key 仅保存在本机插件设置中。插件在所有平台上均通过 [Obsidian 原生 `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) 发起请求，自动绕过浏览器 CORS 限制。请填写最终的 HTTPS API Base URL（HTTP 仅允许用于本机回环地址）。
 - 接入本地 MCP 的客户端可通过本地连接读取笔记片段，后续如何处理这些内容由该客户端自身的模型服务商与隐私设置决定。若你开启 **Allow MCP writes**，写入工具仅可在已索引课程的 `Wiki/` 子目录内更新 Markdown 和依赖状态，不会修改课程原文或 Course Map。
 

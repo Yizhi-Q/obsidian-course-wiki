@@ -26,7 +26,7 @@ export const tools = [
     query: { ...string, maxLength: 500 }, course: string, role: { ...string, enum: [...roles, "table"] }, tag: string,
     mode: { ...string, enum: ["auto", "exact", "keyword"] }, limit: { ...integer, maximum: 100 },
   }, ["query"]) },
-  { name: "wiki_read_evidence", description: "Read bounded source lines by evidence_id or path. context adds up to 30 surrounding lines.", inputSchema: paramsSchema({
+  { name: "wiki_read_evidence", description: "Read bounded source lines by evidence_id or path. Continue char_offset with the previous content_hash or evidence_id.", inputSchema: paramsSchema({
     ...evidence, heading: string, line_start: integer, line_end: integer, context: { ...offset, maximum: 30 },
     char_offset: offset, max_chars: { ...integer, maximum: 48_000 },
   }) },
@@ -68,11 +68,18 @@ function valid(value: unknown, schema: Schema): boolean {
 const courseUri = "course-wiki://courses";
 const evidencePrefix = "course-wiki://evidence/";
 
+export interface ToolActivity {
+  tool: string;
+  completed: number;
+  duration: number;
+  ok: boolean;
+}
+
 export class Protocol {
   private readonly wiki: CourseWiki;
   private readonly allowWrite: () => boolean;
 
-  constructor(wiki: CourseWiki, allowWrite: () => boolean) {
+  constructor(wiki: CourseWiki, allowWrite: () => boolean, private readonly onActivity?: (entry: ToolActivity) => void) {
     this.wiki = wiki;
     this.allowWrite = allowWrite;
   }
@@ -130,15 +137,22 @@ export class Protocol {
         case "tools/call": {
           const tool = tools.find(candidate => candidate.name === params.name);
           const args = params.arguments ?? {};
-          if (!tool || !record(args) || !valid(args, tool.inputSchema)) return rpcError(id, -32602, "Unknown tool or invalid tool arguments");
+          if (!tool) return rpcError(id, -32602, "Unknown tool or invalid tool arguments");
+          const started = Date.now();
+          let ok = false;
           try {
+            if (!record(args) || !valid(args, tool.inputSchema)) return rpcError(id, -32602, "Unknown tool or invalid tool arguments");
             const value = await this.call(tool.name, args);
             const structuredContent = Array.isArray(value) ? { items: value } : value;
             const json = JSON.stringify(structuredContent);
             const content = [{ type: "text", text: json }];
+            ok = true;
             return result(tool.name === "wiki_read_table" && json.length > 12_000 ? { content } : { content, structuredContent });
           } catch (error) {
             return result({ isError: true, content: [{ type: "text", text: errorMessage(error) }] });
+          } finally {
+            const completed = Date.now();
+            this.onActivity?.({ tool: tool.name, completed, duration: Math.max(0, completed - started), ok });
           }
         }
         default: return rpcError(id, -32601, "Method not found");

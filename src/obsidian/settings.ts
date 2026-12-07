@@ -1,4 +1,4 @@
-import { Notice, PluginSettingTab, Setting, TFolder, type App, type SettingDefinitionEmpty, type SettingDefinitionGroup, type SettingDefinitionRender } from "obsidian";
+import { FuzzySuggestModal, Notice, PluginSettingTab, Setting, TFolder, type App, type SettingDefinitionEmpty, type SettingDefinitionGroup, type SettingDefinitionRender, type TextAreaComponent } from "obsidian";
 import { courseDisplayName, normalizeCourseFolders, VaultScanner } from "../core/vault-scanner.ts";
 import type { LlmSettings } from "../core/llm-compiler.ts";
 import { defaultNodeCommand, defaultPort, validPort, type McpConfigSettings } from "../mcp/config.ts";
@@ -28,6 +28,32 @@ export const defaults: WikiSettings = {
 
 type SettingsRow = SettingDefinitionEmpty | (Omit<SettingDefinitionRender, "render"> & { render: (setting: Setting) => void });
 type SettingsGroup = Omit<SettingDefinitionGroup, "items"> & { items: SettingsRow[] };
+
+class CourseFolderPicker extends FuzzySuggestModal<TFolder> {
+  constructor(app: App, private readonly folder: TFolder, private readonly addFolder: (path: string) => void) {
+    super(app);
+    this.modalEl.addClass("course-wiki-folder-picker");
+    this.setPlaceholder(folder.isRoot() ? "Find a course folder…" : `Browse ${folder.path}…`);
+  }
+
+  getItems() {
+    const children = this.folder.children.filter((file): file is TFolder =>
+      file instanceof TFolder && !file.name.startsWith(".") && file.path !== this.app.vault.configDir);
+    children.sort((a, b) => a.name.localeCompare(b.name));
+    return this.folder.parent ? [this.folder, this.folder.parent, ...children] : children;
+  }
+
+  getItemText(item: TFolder) {
+    if (item === this.folder) return `Use this folder · ${item.path}`;
+    if (item === this.folder.parent) return "Up one folder";
+    return item.name;
+  }
+
+  onChooseItem(item: TFolder) {
+    if (item === this.folder) this.addFolder(item.path);
+    else new CourseFolderPicker(this.app, item, this.addFolder).open();
+  }
+}
 
 export class WikiSettingTab extends PluginSettingTab {
   constructor(app: App, private readonly owner: CourseWikiPlugin) {
@@ -123,8 +149,9 @@ export class WikiSettingTab extends PluginSettingTab {
         type: "group", heading: "Indexing",
         items: [{
           name: "Course folders",
-          desc: "Enter one Vault-relative folder per line. Apply an empty list to discover courses from top-level folders.",
+          desc: "Browse folders or enter one vault-relative path per line. Apply an empty list to discover courses from top-level folders.",
           render(row) {
+            row.settingEl.addClass("course-wiki-folder-setting");
             const preview = row.descEl.createDiv();
             let input = settings.courseFolders.join("\n");
             let folders: string[] | undefined;
@@ -154,14 +181,26 @@ export class WikiSettingTab extends PluginSettingTab {
                 preview.createDiv({ text: error instanceof Error ? error.message : String(error) });
               }
             };
+            let paths: TextAreaComponent;
             row.addTextArea(text => {
+              paths = text;
               text.inputEl.setAttribute("aria-label", "Vault-relative course folders");
               text.setPlaceholder("Courses/CS101").setValue(input).onChange(value => {
                 input = value;
                 renderPreview();
               });
             });
+            row.addButton(button => button.setButtonText("Browse folders").onClick(() => {
+              new CourseFolderPicker(owner.app, owner.app.vault.getRoot(), path => {
+                const lines = input.split("\n").map(line => line.trim()).filter(Boolean);
+                if (!lines.includes(path)) lines.push(path);
+                input = lines.join("\n");
+                paths.setValue(input);
+                renderPreview();
+              }).open();
+            }));
             row.addButton(button => button.setButtonText("Apply course folders").onClick(async () => {
+              renderPreview();
               if (!folders) return;
               settings.courseFolders = folders;
               await owner.applySettings("index");

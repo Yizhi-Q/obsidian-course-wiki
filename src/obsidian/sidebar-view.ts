@@ -14,6 +14,11 @@ type Report = Awaited<ReturnType<CourseWiki["verify"]>>;
 export class Sidebar extends ItemView {
   private status!: HTMLElement;
   private courses!: HTMLElement;
+  private context!: HTMLElement;
+  private contextPath?: string;
+  private readonly contextGroups = new Map<string, HTMLDetailsElement>();
+  private activityPanel?: HTMLDetailsElement;
+  private activityList?: HTMLElement;
   private report!: HTMLElement;
   private searchInput!: HTMLInputElement;
   private searchScope!: HTMLSelectElement;
@@ -44,9 +49,9 @@ export class Sidebar extends ItemView {
     this.events = new AbortController();
     root.empty();
     root.addClass("course-wiki");
-    const server = root.createDiv({ cls: "course-wiki-panel" });
-    this.status = server.createDiv({ attr: { role: "status" } });
     if (this.owner.desktopMcp) {
+      const server = root.createEl("details", { cls: "course-wiki-panel" });
+      this.status = server.createEl("summary").createSpan({ attr: { role: "status" } });
       const actions = server.createDiv({ cls: "course-wiki-actions" });
       this.toggle = this.button(actions, "Start MCP", () => this.owner.toggleServer());
       this.restart = this.button(actions, "Restart", () => this.owner.restartServer());
@@ -77,8 +82,10 @@ export class Sidebar extends ItemView {
       this.button(configActions, "Stdio config", () => { this.showConfig("stdio"); return Promise.resolve(); });
       this.button(configActions, "HTTP config", () => { this.showConfig("http"); return Promise.resolve(); });
       this.configPanel = server.createDiv({ cls: "course-wiki-config-panel" });
-    } else {
-      this.status.setText(mobileMcpNotice);
+      server.createEl("h4", { text: "Recent tool calls" });
+      this.activityList = server.createDiv({ cls: "course-wiki-activity" });
+      this.activityPanel = server;
+      server.addEventListener("toggle", () => this.refreshActivity(), { signal: this.events.signal });
     }
     const search = root.createDiv({ cls: "course-wiki-panel" });
     this.searchInput = search.createEl("input", { type: "search", placeholder: "Search course notes…", attr: { "aria-label": "Search course notes" } });
@@ -104,13 +111,19 @@ export class Sidebar extends ItemView {
       this.searchTimer = window.setTimeout(() => this.search(), 120);
     }, { signal: this.events.signal });
     this.searchInput.addEventListener("keydown", event => this.navigateResults(event, -1), { signal: this.events.signal });
+    this.context = root.createDiv();
     root.createEl("h3", { text: "Course health" });
     this.courses = root.createDiv({ cls: "course-wiki-courses" });
     this.report = root.createDiv({ cls: "course-wiki-report", attr: { "aria-live": "polite" } });
+    if (!this.owner.desktopMcp) this.status = root.createEl("p", { text: mobileMcpNotice });
+    this.renderContext();
     await this.refreshHealth();
   }
 
   async onClose() {
+    this.activityPanel = undefined;
+    this.activityList = undefined;
+    this.contextGroups.clear();
     this.health.clear();
     this.pendingHealth.clear();
     this.healthWiki = undefined;
@@ -159,9 +172,84 @@ export class Sidebar extends ItemView {
   focusSearch() { this.searchInput.focus(); }
 
   followActiveCourse() {
-    if (!this.events || this.events.signal.aborted || this.courseSelection !== "active") return;
+    if (!this.events || this.events.signal.aborted) return;
+    this.renderContext();
+    if (this.courseSelection !== "active") return;
     this.updateFilters();
     this.search();
+  }
+
+  refreshActivity() {
+    const list = this.activityList;
+    if (!list || !this.activityPanel?.open) return;
+    list.empty();
+    if (!this.owner.activity.length) {
+      list.createEl("p", { text: "Waiting for the first tool call" });
+      return;
+    }
+    const rows = list.createEl("ol");
+    for (const entry of this.owner.activity) {
+      const time = new Date(entry.completed).toLocaleTimeString();
+      rows.createEl("li", { text: `${time} · ${entry.tool} · ${entry.ok ? "OK" : "Failed"} · ${entry.duration} ms` });
+    }
+  }
+
+  private renderContext() {
+    const path = this.owner.app.workspace.getActiveFile()?.path;
+    const info = path && this.owner.wiki.noteContext(path);
+    const expanded = new Map<string, boolean>();
+    if (path === this.contextPath) {
+      for (const [label, group] of this.contextGroups) expanded.set(label, group.open);
+    }
+    this.contextPath = path;
+    this.contextGroups.clear();
+    this.context.empty();
+    if (!info) return;
+    const card = this.context.createDiv({ cls: "course-wiki-panel course-wiki-note" });
+    card.createEl("h3", { text: "This note" });
+    card.createDiv({ text: info.path });
+    const group = (label: string, count: number) => {
+      const details = card.createEl("details");
+      details.createEl("summary", { text: `${label} (${count})` });
+      details.open = expanded.get(label) ?? count <= 3;
+      this.contextGroups.set(label, details);
+      return details.createEl("ul");
+    };
+    if (info.stateError) card.createEl("p", { text: "Citation state is unavailable. Check the course health report." });
+    if (info.role === "wiki") {
+      if (!info.sources.length && !info.stateError) card.createEl("p", { text: "No registered sources" });
+      if (info.sources.length) {
+        const list = group("Registered sources", info.sources.length);
+        for (const source of info.sources) {
+          const row = list.createEl("li");
+          const label = `${source.path} · ${source.status}`;
+          const location = source.location ?? source.latest;
+          if (location) this.button(row, label, () => this.owner.jump(source.path, location));
+          else row.setText(label);
+        }
+      }
+    } else {
+      const report = this.health.get(info.course);
+      if (report && info.role !== "map" && !info.stateError) {
+        const labels = [
+          ["verified_sources", "Verified"], ["stale_sources", "Stale citation"], ["linked_only_sources", "Linked only"],
+          ["unreachable_sources", "Only cited by unreachable pages"], ["uncovered_sources", "Uncovered"],
+        ] as const;
+        const coverage = labels.find(([key]) => report[key].includes(info.path));
+        if (coverage) card.createDiv({ text: `Coverage · ${coverage[1]}` });
+      }
+      if (info.citingPages.length) {
+        const list = group("Cited by", info.citingPages.length);
+        for (const page of info.citingPages) this.button(list.createEl("li"), page, () => this.owner.openNote(page));
+      }
+    }
+    if (info.tables.length) {
+      const list = group("Tables", info.tables.length);
+      for (const table of info.tables) {
+        const label = `${table.index}. ${table.title} · lines ${table.location.line_start}–${table.location.line_end}`;
+        this.button(list.createEl("li"), label, () => this.owner.jump(info.path, table.location));
+      }
+    }
   }
 
   private filterCourse() {
@@ -252,7 +340,7 @@ export class Sidebar extends ItemView {
     if (!this.events || this.events.signal.aborted) return Promise.resolve();
     const url = this.owner.mcpUrl;
     if (this.toggle && this.restart) {
-      this.status.setText(this.owner.mcpError || url || "MCP stopped");
+      this.status.setText(this.owner.mcpError || (url ? `MCP · ${url}` : "MCP stopped"));
       this.toggle.setText(url ? "Stop MCP" : "Start MCP");
       this.restart.disabled = !url;
     }
@@ -283,6 +371,7 @@ export class Sidebar extends ItemView {
       }
       if (signal?.aborted) return;
       const health = this.owner.wiki.courseIds().flatMap(course => this.health.get(course) ?? []);
+      this.renderContext();
       this.courses.empty();
       if (!health.length) {
         this.courses.createEl("p", { text: "No courses indexed" });

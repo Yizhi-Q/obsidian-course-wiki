@@ -95,7 +95,7 @@ function parseDocument(text: string, onLinkPath?: (line: number, offset: number,
   const headings: Heading[] = [];
   const links: WikiLink[] = [];
   const tables: MarkdownTable[] = [];
-  const blocks = new Set<string>();
+  const blocks = new Map<string, number>();
   const stack: Heading[] = [];
   const end = /^\uFEFF?---\s*$/.test(lines[0]) ? lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)\s*$/.test(line)) : -1;
   let frontmatter: Record<string, unknown> = {};
@@ -185,7 +185,7 @@ function parseDocument(text: string, onLinkPath?: (line: number, offset: number,
       });
     }
     const block = /(?:^|\s)\^([\w-]+)\s*$/.exec(visible);
-    if (block) blocks.add(block[1]);
+    if (block && !blocks.has(block[1])) blocks.set(block[1], i + 1);
     const cells = tableCells(visible);
     if (table && !heading && cells) {
       if (cells.length !== table.headers.length) {

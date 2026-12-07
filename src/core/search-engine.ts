@@ -19,6 +19,7 @@ export interface CitationLocation {
   line_end: number;
   heading: string | null;
   block?: string;
+  table_index?: number;
   evidence_id: string;
   obsidian_uri: string;
 }
@@ -281,7 +282,6 @@ export class SearchEngine {
         ...excerptAt(text, spans),
         path: note.path, course: note.course, role: table_index === undefined ? note.role : "table", match_type: type,
         freshness: stale.has(note.path) ? "stale" : "current",
-        ...(table_index === undefined ? {} : { table_index }),
       });
       if (hits.length >= limit) break;
     }
@@ -290,6 +290,7 @@ export class SearchEngine {
 
   location(note: Note, line_start: number, line_end: number, table_index?: number): CitationLocation {
     return {
+      ...(table_index === undefined ? {} : { table_index }),
       evidence_id: evidenceId({ path: note.path, content_hash: note.content_hash, line_start, line_end, table_index }),
       heading: headingAt(note.parsed, line_start), line_start, line_end, content_hash: note.content_hash,
       obsidian_uri: `obsidian://open?vault=${encodeURIComponent(this.vaultName)}&file=${encodeURIComponent(note.path)}`,
@@ -298,13 +299,20 @@ export class SearchEngine {
 
   private exact(query: string, role: SearchInput["role"], eligible: (note: Note) => boolean) {
     const candidates: Candidate[] = [];
+    const queryBreaks = newlineCount(query);
     const scan = (entry: Entry, text: string, base: number) => {
       let offset = text.indexOf(query);
+      let start = base;
+      let nextBreak = text.indexOf("\n");
+      let lineOffset = 0;
       while (offset >= 0) {
-        const start = base + newlineCount(text.slice(0, offset));
-        const end = start + newlineCount(query);
-        const lineOffset = offset > 0 ? text.lastIndexOf("\n", offset - 1) + 1 : 0;
-        const literalExcerpt = query.includes("\n") && entry.table_index === undefined;
+        while (nextBreak >= 0 && nextBreak < offset) {
+          start++;
+          lineOffset = nextBreak + 1;
+          nextBreak = text.indexOf("\n", lineOffset);
+        }
+        const end = start + queryBreaks;
+        const literalExcerpt = queryBreaks > 0 && entry.table_index === undefined;
         const matchStart = literalExcerpt ? 0 : offset - lineOffset;
         const whole = !/[\p{L}\p{N}]/u.test(text[offset - 1] ?? "") && !/[\p{L}\p{N}]/u.test(text[offset + query.length] ?? "");
         candidates.push({
@@ -312,20 +320,20 @@ export class SearchEngine {
           spans: [{ start: matchStart, end: matchStart + query.length, term: query }],
           score: 30 + (whole ? 4 : 0) + (entry.table_index === undefined ? 0 : 0.1),
         });
-        if (!query.includes("\n")) break;
+        if (!queryBreaks) break;
         offset = text.indexOf(query, offset + 1);
       }
     };
     for (const { note, items } of this.entries.values()) {
       if (!eligible(note)) continue;
       if (role !== "table" && items[0]) {
-        if (query.includes("\n")) scan(items[0], note.parsed.lines.join("\n"), 1);
+        if (queryBreaks) scan(items[0], note.parsed.lines.join("\n"), 1);
         else note.parsed.lines.forEach((line, index) => scan(items[0], line, index + 1));
       }
       if (!role || role === "table") {
         for (const entry of items) {
           if (entry.table_index === undefined) continue;
-          if (query.includes("\n")) scan(entry, entry.text, entry.line_start);
+          if (queryBreaks) scan(entry, entry.text, entry.line_start);
           else for (let line = entry.line_start; line <= entry.line_end; line++) scan(entry, note.parsed.lines[line - 1], line);
         }
       }

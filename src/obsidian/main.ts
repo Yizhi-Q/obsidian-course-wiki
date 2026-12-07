@@ -6,7 +6,7 @@ import { hash } from "../core/bytes.ts";
 import type { VaultChange } from "../core/vault-scanner.ts";
 import { vaultPath } from "../core/vault-path.ts";
 import type { HttpMcp } from "../mcp/http.ts";
-import { errorMessage, Protocol } from "../mcp/protocol.ts";
+import { errorMessage, Protocol, type ToolActivity } from "../mcp/protocol.ts";
 import { bridgeRoot, mcpConfig, type McpConfigFormat } from "../mcp/config.ts";
 import { defaults, WikiSettingTab, type WikiSettings } from "./settings.ts";
 import { requestChat } from "./chat-request.ts";
@@ -22,6 +22,7 @@ export default class CourseWikiPlugin extends Plugin {
   wiki!: CourseWiki;
   compiling = new Map<string, AbortController>();
   mcpError = "";
+  readonly activity: ToolActivity[] = [];
   private server?: HttpMcp;
   private status?: HTMLElement;
   private serverQueue = Promise.resolve();
@@ -112,6 +113,7 @@ export default class CourseWikiPlugin extends Plugin {
 
   onunload() {
     this.disposed = true;
+    this.activity.length = 0;
     for (const controller of this.compiling.values()) controller.abort();
     window.clearTimeout(this.refreshTimer);
     void this.serverQueue.then(() => this.server?.stop()).catch(console.error);
@@ -180,7 +182,15 @@ export default class CourseWikiPlugin extends Plugin {
         const runtime = await loadHttpRuntime();
         if (this.disposed) return;
         const vaultHash = hash(bridgeRoot(root, Platform.isWin));
-        const successor = new HttpMcp(new Protocol(this.wiki, () => this.settings.allowMcpWrite), vaultHash, runtime);
+        const protocol = new Protocol(this.wiki, () => this.settings.allowMcpWrite, entry => {
+          if (this.disposed) return;
+          this.activity.unshift(entry);
+          if (this.activity.length > 20) this.activity.pop();
+          for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
+            if (leaf.view instanceof Sidebar) leaf.view.refreshActivity();
+          }
+        });
+        const successor = new HttpMcp(protocol, vaultHash, runtime);
         this.server = successor;
         await successor.start(this.settings.port, this.settings.token);
         if (this.disposed) await successor.stop();
@@ -296,6 +306,10 @@ export default class CourseWikiPlugin extends Plugin {
       const affected = await wiki.refreshPaths([{ path }]);
       if (wiki !== this.wiki) { new Notice("Course settings changed. Search again."); return; }
       this.updateSidebars(affected);
+      if (!search && location.table_index !== undefined) {
+        new Notice("The note changed. Choose a table from the refreshed list.");
+        return;
+      }
       const hits = search ? wiki.search({ ...search, path, limit: 100 }) : undefined;
       const next = hits ? hits.find(hit => hit.heading === location.heading) ?? hits[0] : wiki.sourceLocation(path, location.heading, location.block);
       if (!next) { new Notice("The note changed and the match is no longer available. Search again."); return; }

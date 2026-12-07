@@ -143,13 +143,29 @@ export class CourseWiki {
   sourceLocation(path: string, heading?: string | null, block?: string) {
     const note = this.notes.get(path);
     if (!note) return undefined;
-    if (block && note.parsed.blocks.has(block)) {
-      const line = note.parsed.lines.findIndex(value => value.trimEnd().split(/\s+/).at(-1) === `^${block}`) + 1;
-      if (line) return { ...this.engine.location(note, line, line), block };
-    }
+    const line = block ? note.parsed.blocks.get(block) : undefined;
+    if (line) return { ...this.engine.location(note, line, line), block };
     const target = heading ? note.parsed.headings.find(item => normalize(item.title) === normalize(heading)) : undefined;
     const start = target?.line_start ?? note.parsed.headings[0]?.line_start ?? Math.min(note.parsed.frontmatter_end + 1, note.parsed.lines.length);
     return this.engine.location(note, start, target?.line_end ?? start);
+  }
+
+  noteContext(path: string) {
+    const note = this.notes.get(path);
+    if (!note) return undefined;
+    const course = this.findCourse(note.course);
+    const citingPages = note.role === "wiki" ? [] : Object.entries(course.state.pages)
+      .filter(([page, state]) => this.notes.has(page) && pageDependencies(state).some(([source]) => source === path))
+      .map(([page]) => page).sort();
+    const tables = note.parsed.tables.map(table => ({
+      index: table.table_index,
+      title: table.headers.join(" · ").slice(0, 100) || table.heading || "Table",
+      location: this.engine.location(note, table.line_start, table.line_end, table.table_index),
+    }));
+    return {
+      path, course: note.course, role: note.role, tables, citingPages, stateError: course.state_error,
+      sources: note.role === "wiki" ? this.citedSources(note) : [],
+    };
   }
 
   private citedSources(page: Note): CitedSource[] {

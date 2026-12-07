@@ -595,7 +595,8 @@ void test("CRLF formula cells, row cursors, ambiguous and HTML tables, and long-
   assert.ok("text" in continuation);
   assert.equal(page.text + continuation.text, line);
   assert.equal(continuation.truncated, false);
-  const one = await wiki.reader.read({ path, line_start: 59, char_offset: 47_999, max_chars: 1 });
+  await assert.rejects(wiki.reader.read({ path, line_start: 59, char_offset: 47_999 }), /previous content_hash or evidence_id/);
+  const one = await wiki.reader.read({ path, line_start: 59, char_offset: 47_999, max_chars: 1, content_hash: page.content_hash });
   assert.ok("text" in one && one.text === "🌱");
   await data.write(path, content.replace("Item 45", "Changed item"));
   for (const result of [
