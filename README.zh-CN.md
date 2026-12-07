@@ -12,6 +12,8 @@
 
 **Evidence Wiki MCP** *（原名 Course Wiki，插件 ID 保持 `course-wiki`）* 在 Obsidian 本地索引你的课程笔记、科研资料或技术文档，提供**精确到物理行号的证据核验**与**完整 Markdown 表格读取**，在原文改动时自动标出过期 Wiki 摘要，并通过 **Model Context Protocol（MCP）** 无缝接入 **Claude Code**、**Codex**、**Google Antigravity**、**T3 Code** 与 **Claude Desktop**。
 
+![Evidence Wiki MCP 在 Obsidian 中演示 AdamW 搜索、整表跳转、过期引用和实时 MCP 调用](docs/assets/demo-workbench.gif)
+
 ---
 
 ## 为什么选择 Evidence Wiki MCP？
@@ -62,6 +64,10 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 ---
 
 ## Obsidian 侧边栏核心体验
+
+| 行级溯源与整表跳转 | 课程健康状况与实时 MCP 调用 |
+| --- | --- |
+| ![This note 显示已验证的覆盖状态、引用它的 Wiki 页面，并在编辑器中选中第 23–28 行的完整优化器表格](docs/assets/screenshot-search-and-note.png) | ![Courses 显示 33% 的已验证覆盖率，以及只读 MCP 服务的近期成功调用](docs/assets/screenshot-courses-and-mcp.png) |
 
 从命令面板打开 **Evidence Wiki MCP: Open sidebar**（也可给 **Evidence Wiki MCP: Focus course search** 绑定快捷键）：
 
