@@ -10,7 +10,7 @@
 
 [English](README.md) | 简体中文
 
-**Evidence Wiki MCP** *（原名 Course Wiki，插件 ID 保持 `course-wiki`）* 在 Obsidian 本地索引你的课程笔记、科研资料或技术文档，提供**精确到物理行号的证据核验**与**完整 Markdown 表格读取**，在原文改动时自动标出过期 Wiki 摘要，并通过 **Model Context Protocol（MCP）** 无缝接入 **Claude Code**、**Codex**、**Google Antigravity**、**T3 Code** 与 **Claude Desktop**。
+**Evidence Wiki MCP** *（原名 Course Wiki，插件 ID 保持 `course-wiki`）* 在 Obsidian 本地索引你的课程笔记、科研资料或技术文档，提供**精确到物理行号的证据核验**与**完整 Markdown 表格读取**，在原文改动时自动标出过期 Wiki 摘要，并通过 **Model Context Protocol（MCP）** 无缝接入 **Claude Code**、**Cursor**、**Codex**、**Google Antigravity**、**T3 Code** 与 **Claude Desktop**。
 
 ![Evidence Wiki MCP 在 Obsidian 中演示 AdamW 搜索、整表跳转、过期引用和实时 MCP 调用](docs/assets/demo-workbench.gif)
 
@@ -49,13 +49,27 @@ claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp
 codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 ```
 
+```json
+// Cursor（~/.cursor/mcp.json 或项目内 .cursor/mcp.json）
+{
+  "mcpServers": {
+    "course-wiki": {
+      "url": "http://127.0.0.1:37215/mcp"
+    }
+  }
+}
+```
+
 | 客户端 | 接入方式 |
 | --- | --- |
 | **Claude Code** | 运行上方命令，再用 `/mcp` 检查连接。（[官方文档](https://code.claude.com/docs/en/mcp)） |
+| **Cursor** | 将上方 JSON 合并进 `~/.cursor/mcp.json` 或 `.cursor/mcp.json`（也可直接复制侧边栏 **T3 / Claude JSON → HTTP config**）。若开启了 Token，增加 `"headers": { "Authorization": "Bearer ${env:COURSE_WIKI_TOKEN}" }`。（[官方文档](https://cursor.com/docs/context/mcp)） |
 | **Codex** | 运行上方命令。如开启了 Token，附加 `--bearer-token-env-var COURSE_WIKI_TOKEN`。 |
 | **T3 Code** | 在本地环境 MCP Servers 添加名为 `course-wiki`、地址为 `http://127.0.0.1:37215/mcp` 的服务，新开会话即可。（[官方文档](https://t3code.atomgit.com/en/user/tools.html)） |
 | **Google Antigravity** | 在插件侧边栏顶部 MCP 条中选择 **Antigravity JSON → HTTP config**，合并到 `mcp_config.json`。（[官方文档](https://antigravity.google/docs/ide/mcp)） |
-| **Claude Desktop** | 使用下方本地 stdio 桥接配置，支持连到运行中的 Obsidian 或离线无头模式。 |
+| **Claude Desktop** | 使用下方本地 stdio 桥接配置（需一次 Node.js 20+ 源码构建生成 `course-wiki-mcp.mjs`，同时支持连到运行中的 Obsidian 与离线无头模式）。 |
+
+> **目录说明**：当前默认索引各顶层 Markdown 文件夹（或在 **Settings → Course folders** 中指定的嵌套目录）；直接放在 Vault 根目录、不在任何文件夹内的 `.md` 笔记暂不纳入索引。
 
 ### 3. 一分钟试玩内置示例 Vault（可选）
 

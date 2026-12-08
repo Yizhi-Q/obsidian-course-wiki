@@ -11,7 +11,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes Markdown folders in Obsidian — courses, research libraries, or technical docs — verifies exact line-level citations and complete Markdown tables, flags stale wiki summaries automatically when source notes change, and exposes the same local index over **Model Context Protocol (MCP)** to **Claude Code**, **Codex**, **Google Antigravity**, **T3 Code**, and **Claude Desktop**.
+**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes Markdown folders in Obsidian — courses, research libraries, or technical docs — verifies exact line-level citations and complete Markdown tables, flags stale wiki summaries automatically when source notes change, and exposes the same local index over **Model Context Protocol (MCP)** to **Claude Code**, **Cursor**, **Codex**, **Google Antigravity**, **T3 Code**, and **Claude Desktop**.
 
 ![Evidence Wiki MCP in Obsidian showing an AdamW search, a full-table jump, a stale citation, and live MCP activity](docs/assets/demo-workbench.gif)
 
@@ -50,13 +50,27 @@ claude mcp add --transport http course-wiki http://127.0.0.1:37215/mcp
 codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 ```
 
+```json
+// Cursor (~/.cursor/mcp.json or .cursor/mcp.json)
+{
+  "mcpServers": {
+    "course-wiki": {
+      "url": "http://127.0.0.1:37215/mcp"
+    }
+  }
+}
+```
+
 | Client | Setup |
 | --- | --- |
 | **Claude Code** | Run the command above, then check `/mcp`. ([Docs](https://code.claude.com/docs/en/mcp)) |
+| **Cursor** | Merge the JSON above into `~/.cursor/mcp.json` or `.cursor/mcp.json` (or copy **T3 / Claude JSON → HTTP config** from the sidebar). If you set a bearer token, add `"headers": { "Authorization": "Bearer ${env:COURSE_WIKI_TOKEN}" }`. ([Docs](https://cursor.com/docs/context/mcp)) |
 | **Codex** | Run the command above. If you set a bearer token, add `--bearer-token-env-var COURSE_WIKI_TOKEN`. |
 | **T3 Code** | Add a local MCP server named `course-wiki` pointing to `http://127.0.0.1:37215/mcp`, then start a new session. ([Docs](https://t3code.atomgit.com/en/user/tools.html)) |
 | **Google Antigravity** | In the plugin sidebar's MCP bar, select **Antigravity JSON → HTTP config** and merge into `mcp_config.json`. ([Docs](https://antigravity.google/docs/ide/mcp)) |
-| **Claude Desktop** | Use the local stdio bridge below to connect to the loopback server or run headless. |
+| **Claude Desktop** | Uses the local stdio bridge below (requires a one-time Node.js 20+ source build to produce `course-wiki-mcp.mjs`; works both live and headless). |
+
+> **Folder note**: By default every top-level Markdown folder (or any nested folder you pick in **Settings → Course folders**) is indexed. Loose `.md` files sitting directly at the vault root outside any folder are not indexed yet.
 
 ### 3. Try the included Demo Vault (optional)
 
