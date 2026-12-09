@@ -1,6 +1,6 @@
 import { Editor, FileSystemAdapter, MarkdownView, Notice, parseLinktext, Platform, Plugin, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
 import { CourseWiki } from "../core/course-wiki.ts";
-import { compilerReady, LlmCompiler } from "../core/llm-compiler.ts";
+import { compilerReady, compilerSetupIssues, LlmCompiler } from "../core/llm-compiler.ts";
 import type { CitationLocation, SearchInput } from "../core/search-engine.ts";
 import { hash } from "../core/bytes.ts";
 import { courseDisplayName, type VaultChange } from "../core/vault-scanner.ts";
@@ -346,7 +346,7 @@ export default class CourseWikiPlugin extends Plugin {
 
   async testMcp() {
     const { root, mcpUrl } = this;
-    if (!Platform.isDesktop || !root || !mcpUrl) throw new Error("Start the local MCP server first");
+    if (!Platform.isDesktop || !root || !mcpUrl) throw new Error("Local MCP server is stopped. Click Start MCP in the sidebar or enable HTTP server in Settings → Evidence Wiki MCP → MCP server.");
     const vaultHash = hash(bridgeRoot(root, Platform.isWin));
     const runtime = await loadHttpRuntime();
     return testMcp(mcpUrl, vaultHash, runtime.probeRequest(mcpUrl, this.settings.token));
@@ -409,7 +409,12 @@ export default class CourseWikiPlugin extends Plugin {
 
   async compile(course: string) {
     if (this.compiling.has(course)) return;
-    if (!compilerReady(this.settings.llm)) { this.openSettings(); return; }
+    const issues = compilerSetupIssues(this.settings.llm);
+    if (issues.length) {
+      new Notice(`Built-in compilation needs ${issues.join(", ")} in Settings → Optional LLM compiler (not needed if you compile via an MCP assistant).`, 7000);
+      this.openSettings();
+      return;
+    }
     const controller = new AbortController();
     this.compiling.set(course, controller);
     const progress = new Notice(`Compiling ${courseDisplayName(course)}…`, 0);

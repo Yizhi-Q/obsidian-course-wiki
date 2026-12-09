@@ -468,7 +468,9 @@ export class Protocol {
   }
 
   private async call(name: string, args: ObjectValue) {
-    if (name === "wiki_write_page" && !this.allowWrite()) throw new Error("MCP writes are disabled");
+    if (name === "wiki_write_page" && !this.allowWrite()) {
+      throw new Error("MCP writes are disabled. Enable Allow MCP writes in Obsidian Settings → Evidence Wiki MCP → MCP server, or pass --allow-write in headless CLI mode.");
+    }
     if (name !== "wiki_write_page") {
       if (name === "wiki_scan_changes" || name === "wiki_verify") await this.wiki.refreshExternal(args.course as string | undefined);
       else await this.wiki.refresh(false);

@@ -1,7 +1,7 @@
 import { FuzzySuggestModal, Notice, PluginSettingTab, Setting, TFolder, type App, type SettingDefinitionEmpty, type SettingDefinitionGroup, type SettingDefinitionRender, type TextAreaComponent } from "obsidian";
 import { courseDisplayName, normalizeCourseFolders, VaultScanner } from "../core/vault-scanner.ts";
 import { coursePrefix, vaultRootId, wikiDirectory } from "../core/vault-path.ts";
-import type { LlmSettings } from "../core/llm-compiler.ts";
+import { compilerSetupIssues, type LlmSettings } from "../core/llm-compiler.ts";
 import { defaultNodeCommand, defaultPort, validPort, type McpConfigSettings } from "../mcp/config.ts";
 import type CourseWikiPlugin from "./main.ts";
 
@@ -92,10 +92,16 @@ export class WikiSettingTab extends PluginSettingTab {
           },
           {
             name: "Loopback port",
+            desc: "Local port between 1 and 65535 (default 37215).",
             render(row) {
-              row.addText(text => text.setValue(String(settings.port)).onChange(async value => {
+              const status = row.descEl.createDiv();
+              row.addText(text => text.setPlaceholder("37215").setValue(String(settings.port)).onChange(async value => {
                 const port = Number(value.trim());
-                if (!validPort(port)) return;
+                if (!validPort(port)) {
+                  status.setText("Enter a port between 1 and 65535 (default 37215).");
+                  return;
+                }
+                status.setText("");
                 settings.port = port;
                 await owner.applySettings("http");
               }));
@@ -221,41 +227,63 @@ export class WikiSettingTab extends PluginSettingTab {
       },
       {
         type: "group", heading: "Optional LLM compiler",
-        items: [
-          {
-            name: "API base URL",
-            desc: "When you run compilation, the configured provider receives the Markdown and paths of the source notes being compiled.",
-            render(row) {
-              row.addText(text => text.setValue(settings.llm.baseUrl).onChange(async value => {
-                settings.llm.baseUrl = value.trim();
-                await owner.applySettings();
-              }));
+        items: (() => {
+          let statusEl: HTMLElement | undefined;
+          const renderLlmStatus = () => {
+            if (!statusEl) return;
+            const issues = compilerSetupIssues(settings.llm);
+            statusEl.setText(issues.length
+              ? `Not configured — missing: ${issues.join(", ")}. Leave blank if you compile through an MCP assistant (enable Allow MCP writes above instead).`
+              : `Ready — built-in Compile changes will use ${settings.llm.model.trim()}.`);
+          };
+          return [
+            {
+              name: "Compiler status",
+              searchable: false,
+              render(row) {
+                statusEl = row.descEl.createDiv();
+                renderLlmStatus();
+              },
             },
-          },
-          {
-            name: "Model",
-            render(row) {
-              row.addText(text => text.setValue(settings.llm.model).onChange(async value => {
-                settings.llm.model = value.trim();
-                await owner.applySettings();
-              }));
-            },
-          },
-          {
-            name: "API key",
-            desc: "Stored in this device's Evidence Wiki MCP plugin settings.",
-            render(row) {
-              row.addText(text => {
-                text.inputEl.type = "password";
-                text.setValue(settings.llm.apiKey).onChange(async value => {
-                  if (value.includes("\n")) { new Notice("Enter a single API key"); return; }
-                  settings.llm.apiKey = value.trim();
+            {
+              name: "API base URL",
+              desc: "OpenAI-compatible HTTPS URL (or loopback http://127.0.0.1:...). When you run Compile changes, this provider receives the Markdown and paths of compiled source notes.",
+              render(row) {
+                row.addText(text => text.setPlaceholder("https://api.openai.com/v1").setValue(settings.llm.baseUrl).onChange(async value => {
+                  settings.llm.baseUrl = value.trim();
+                  renderLlmStatus();
                   await owner.applySettings();
-                });
-              });
+                }));
+              },
             },
-          },
-        ],
+            {
+              name: "Model",
+              desc: "Model ID supported by the configured endpoint (e.g. gpt-4.1-mini).",
+              render(row) {
+                row.addText(text => text.setPlaceholder("gpt-4.1-mini").setValue(settings.llm.model).onChange(async value => {
+                  settings.llm.model = value.trim();
+                  renderLlmStatus();
+                  await owner.applySettings();
+                }));
+              },
+            },
+            {
+              name: "API key",
+              desc: "Stored locally in this device's Evidence Wiki MCP plugin settings.",
+              render(row) {
+                row.addText(text => {
+                  text.inputEl.type = "password";
+                  text.setPlaceholder("sk-...").setValue(settings.llm.apiKey).onChange(async value => {
+                    if (value.includes("\n")) { new Notice("Enter a single API key"); return; }
+                    settings.llm.apiKey = value.trim();
+                    renderLlmStatus();
+                    await owner.applySettings();
+                  });
+                });
+              },
+            },
+          ];
+        })(),
       },
     ];
   }

@@ -3,7 +3,7 @@ import { mobileMcpNotice } from "./settings.ts";
 import { basename, wikiDirectory } from "../core/vault-path.ts";
 import { courseDisplayName, indexTitle } from "../core/vault-scanner.ts";
 import type CourseWikiPlugin from "./main.ts";
-import { compilerReady } from "../core/llm-compiler.ts";
+import { compilerReady, compilerSetupIssues } from "../core/llm-compiler.ts";
 import type { CourseWiki } from "../core/course-wiki.ts";
 import type { SearchHit, SearchInput } from "../core/search-engine.ts";
 import { missingStdioEntry } from "../mcp/config.ts";
@@ -83,7 +83,7 @@ export class Sidebar extends ItemView {
       const probe = this.button(actions, "Test MCP", async () => {
         probe.disabled = true;
         const endpoint = this.owner.mcpUrl;
-        testResult.setText(endpoint ? `Testing ${endpoint}…` : "Start the local MCP server first");
+        testResult.setText(endpoint ? `Testing ${endpoint}…` : "Local MCP server is stopped. Click Start MCP above, or enable HTTP server in Settings → Evidence Wiki MCP → MCP server.");
         try {
           if (!endpoint) return;
           const result = await this.owner.testMcp();
@@ -542,6 +542,7 @@ export class Sidebar extends ItemView {
       if (!health.length) {
         const empty = this.courses.createDiv({ cls: "course-wiki-empty" });
         empty.createEl("p", { text: "No folders indexed" });
+        empty.createEl("p", { cls: "course-wiki-muted", text: "Add Markdown notes to your vault, or choose folders and exclusions in settings." });
         this.button(empty, "Configure indexed folders", async () => { this.owner.openSettings(); }).addClass("mod-cta");
       }
       for (const item of health) {
@@ -588,8 +589,10 @@ export class Sidebar extends ItemView {
             if (this.owner.desktopMcp && !this.owner.settings.allowMcpWrite) {
               promptBox.createEl("p", {
                 cls: "course-wiki-helper",
-                text: "MCP is read-only right now — your assistant can draft pages first, or enable Allow MCP writes in settings.",
+                text: "MCP is read-only right now — your assistant can draft pages first, or enable Allow MCP writes in Settings → MCP server.",
               });
+              const mcpActions = promptBox.createDiv({ cls: "course-wiki-actions" });
+              this.button(mcpActions, "Open MCP settings", () => { this.owner.openSettings(); return Promise.resolve(); });
             }
             const hint = promptBox.createDiv({ cls: "course-wiki-config-hint" });
             hint.createSpan({ text: "Selected below — press Ctrl+C or Cmd+C to copy." });
@@ -629,15 +632,20 @@ export class Sidebar extends ItemView {
         const actions = card.createDiv({ cls: "course-wiki-actions" });
         this.button(actions, "Check wiki", () => this.owner.verify(item.course));
         this.button(actions, "View graph", () => this.owner.openEvidenceGraph(item.course));
-        for (const [label, path] of [["Open Index", item.index_path], ["Open Coverage", item.coverage_path]] as const) {
+        for (const [label, path, hint] of [
+          ["Open Index", item.index_path, "No Index yet — ask your MCP assistant to compile this folder or run Compile changes."],
+          ["Open Coverage", item.coverage_path, "No Coverage.md yet — generated when compiling or auditing this folder."],
+        ] as const) {
           const button = this.button(actions, label, async () => { if (path) await this.owner.openNote(path); });
           button.disabled = !path;
-          if (!path) button.title = "This page has not been created yet";
+          if (!path) button.title = hint;
         }
         const compiling = this.owner.compiling.has(item.course);
+        const llmIssues = compilerSetupIssues(this.owner.settings.llm);
         const ready = compilerReady(this.owner.settings.llm);
         const compile = this.button(actions, compiling ? "Compiling…" : ready ? "Compile changes" : "Configure BYOK to compile", () => this.owner.compile(item.course));
         compile.disabled = compiling;
+        if (!ready) compile.title = `Missing: ${llmIssues.join(", ")}. Click to open Settings, or compile via MCP without an API key.`;
         if (ready && !compiling) compile.addClass("mod-cta");
       }
       this.updateFilters();

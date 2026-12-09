@@ -32,8 +32,21 @@ function sourceLink(path: string, heading?: string | null) {
   return `[[${path.replace(/\.md$/i, "")}${heading ? "#" + heading : ""}]]`;
 }
 
+export function compilerSetupIssues(settings: LlmSettings): string[] {
+  const issues: string[] = [];
+  const baseUrl = settings.baseUrl.trim();
+  if (!baseUrl) issues.push("API base URL");
+  else {
+    try { endpoint(baseUrl); }
+    catch { issues.push("valid HTTPS (or loopback HTTP) API base URL"); }
+  }
+  if (!settings.model.trim()) issues.push("Model");
+  if (!settings.apiKey.trim()) issues.push("API key");
+  return issues;
+}
+
 export function compilerReady(settings: LlmSettings) {
-  return Boolean(settings.apiKey.trim() && settings.model.trim() && settings.baseUrl.trim());
+  return compilerSetupIssues(settings).length === 0;
 }
 
 function endpoint(baseUrl: string) {

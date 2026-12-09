@@ -1,6 +1,6 @@
 {
   "name": "obsidian-course-wiki",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Local-first Obsidian plugin and MCP server for any Markdown vault (notes, research, docs, courses) with line-level citations, complete tables, stale tracking, and an Evidence Provenance Graph.",
   "keywords": ["obsidian", "obsidian-plugin", "mcp", "mcp-server", "model-context-protocol", "claude-code", "cursor", "codex", "knowledge-base", "pkm", "citations"],
   "type": "module",

@@ -1193,3 +1193,45 @@ void test("mobile flat-vault sidebar, settings, Wiki writes and evidence graph w
     plugin.onunload();
   }
 });
+
+void test("missing BYOK, stopped MCP, and read-only MCP surface actionable setup hints", async () => {
+  const app = fixtureApp(true);
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    plugin.settings.llm = { baseUrl: "http://remote.invalid/v1", model: "", apiKey: "" };
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
+    await plugin.openSidebar();
+
+    // Missing BYOK settings notice names exact missing/invalid fields and mentions MCP alternative
+    await plugin.compile("DEMO101");
+    assert.ok(app.openedSettings.includes("course-wiki"));
+    assert.ok(app.notices.some(msg => msg.includes("valid HTTPS (or loopback HTTP) API base URL") && msg.includes("Model") && msg.includes("API key") && msg.includes("MCP assistant")));
+
+    // Settings panel shows live Compiler status explaining missing fields
+    app.settings().display();
+    assert.ok(app.settings().containerEl.descendants().some(el => el.text.includes("Not configured — missing:") && el.text.includes("Model") && el.text.includes("API key")));
+
+    // Stopped MCP test explains how to start or enable HTTP server
+    const sidebar = app.sidebar.view!.contentEl;
+    const testBtn = sidebar.descendants().find(el => el.tag === "button" && el.text === "Test MCP")!;
+    testBtn.click();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(sidebar.descendants().some(el => el.text.includes("Local MCP server is stopped.") && el.text.includes("Start MCP")));
+
+    // Read-only First-compile prompt offers one-click Open MCP settings button
+    const promptBtn = sidebar.descendants().find(el => el.tag === "button" && el.text === "First-compile prompt")!;
+    promptBtn.click();
+    const openMcpSettings = sidebar.descendants().find(el => el.tag === "button" && el.text === "Open MCP settings")!;
+    assert.ok(openMcpSettings);
+    const openedBefore = app.openedSettings.length;
+    openMcpSettings.click();
+    assert.equal(app.openedSettings.length, openedBefore + 1);
+  } finally {
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
+    plugin.onunload();
+  }
+});
