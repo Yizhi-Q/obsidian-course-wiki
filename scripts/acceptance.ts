@@ -63,7 +63,7 @@ async function accept(root: string, usingFixture: boolean) {
     const items = (listed.structuredContent as { items: typeof courses }).items;
     assert.deepEqual(items.map(({ course, notes }) => ({ course, notes })), courses);
     if (usingFixture) {
-      assert.deepEqual(courses, [{ course: "DEMO101", notes: 7 }, { course: "DEMO202", notes: 1 }]);
+      assert.deepEqual(courses, [{ course: ".", notes: 1 }, { course: "DEMO101", notes: 7 }, { course: "DEMO202", notes: 1 }]);
       for (const { query, path, role } of [
         { query: "ViT", path: lecture, role: "table" },
         { query: "卷积", path: lab, role: "lab" },

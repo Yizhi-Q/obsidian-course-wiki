@@ -71,7 +71,7 @@ async function run() {
     exclude: { type: "string", multiple: true }, course: { type: "string", multiple: true }, help: { type: "boolean" },
   } });
   if (values.help) {
-    process.stderr.write("Usage: node course-wiki-mcp.mjs --vault <path> [--config-dir <vault-relative directory>] [--port <port>] [--standalone] [--allow-write] [--exclude <directory glob>] [--course <vault-relative folder>]...\n");
+    process.stderr.write("Usage: evidence-wiki-mcp --vault <path> [--config-dir <vault-relative directory>] [--port <port>] [--standalone] [--allow-write] [--exclude <directory glob>] [--course <vault-relative folder or .>]...\n");
     return;
   }
   if (!values.vault) throw new Error("--vault is required");

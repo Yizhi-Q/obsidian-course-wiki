@@ -98,7 +98,7 @@ export class EvidenceGraphView extends ItemView {
     this.contentEl.empty();
     this.contentEl.addClass("course-wiki-graph-root");
     if (this.snapshot) this.render();
-    else this.renderEmpty("Choose a course from Evidence Wiki MCP to inspect its evidence provenance graph.");
+    else this.renderEmpty("Choose an indexed folder from Evidence Wiki MCP to inspect its evidence provenance graph.");
     await Promise.resolve();
   }
 
@@ -155,7 +155,7 @@ export class EvidenceGraphView extends ItemView {
     root.empty();
     const snapshot = this.snapshot;
     if (!snapshot) {
-      this.renderEmpty("No course graph loaded.");
+      this.renderEmpty("No evidence graph loaded.");
       return;
     }
     const { report, graph } = snapshot;
@@ -223,8 +223,8 @@ export class EvidenceGraphView extends ItemView {
       const empty = root.createDiv({ cls: "course-wiki-empty course-wiki-graph-empty" });
       empty.createEl("p", {
         text: this.filter === "all"
-          ? "This course has no notes to display yet."
-          : "No nodes match this filter. Switch to All to view the full course graph.",
+          ? "This folder has no notes to display yet."
+          : "No nodes match this filter. Switch to All to view the full folder graph.",
       });
       if (this.filter !== "all") {
         const showAll = empty.createEl("button", { text: "Show all nodes", cls: "mod-cta", attr: { type: "button" } });

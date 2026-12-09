@@ -68,9 +68,9 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 | **Codex** | Run the command above. If you set a bearer token, add `--bearer-token-env-var COURSE_WIKI_TOKEN`. |
 | **T3 Code** | Add a local MCP server named `course-wiki` pointing to `http://127.0.0.1:37215/mcp`, then start a new session. ([Docs](https://t3code.atomgit.com/en/user/tools.html)) |
 | **Google Antigravity** | In the plugin sidebar's MCP bar, select **Antigravity JSON → HTTP config** and merge into `mcp_config.json`. ([Docs](https://antigravity.google/docs/ide/mcp)) |
-| **Claude Desktop** | Uses the local stdio bridge below (requires a one-time Node.js 20+ source build to produce `course-wiki-mcp.mjs`; works both live and headless). |
+| **Claude Desktop** | Uses the local stdio bridge below with Node.js 20+. Supports a local entry file and a zero-build `npx` setup once the npm package is published. |
 
-> **Folder note**: By default every top-level Markdown folder (or any nested folder you pick in **Settings → Course folders**) is indexed. Loose `.md` files sitting directly at the vault root outside any folder are not indexed yet.
+> **Folder note**: Automatic discovery indexes loose Markdown files as **Vault root** (MCP ID `.`) and indexes top-level folders separately. The vault root owns direct Markdown files and the top-level `Wiki/` tree. A flat vault writes its index to `Wiki/00 - Vault Wiki Index.md`. To limit indexing, choose roots in **Settings → Indexed folders** and include `.` if you want root-level notes.
 
 ### 3. Try the included Demo Vault (optional)
 
@@ -95,9 +95,9 @@ Open **Evidence Wiki MCP: Open sidebar** (or assign a hotkey to **Evidence Wiki 
 - **This note Tab**: Context card for whichever indexed note you are reading:
   - On a **source note**: displays its coverage badge (`Verified`, `Stale`, `Linked only`, `Unreachable`, `Uncovered`), **Cited by** wiki links, and **Tables** that select the entire Markdown table (including headers) in the editor.
   - On a **wiki page**: lists every **Registered source** with `current` / `stale` / `missing` status and direct heading/block navigation.
-- **Courses Tab**: Shows per-root **current-citation coverage progress bars**, zero-Wiki onboarding with a ready-to-copy prompt, non-zero issue badges (`All clear` when clean), **View graph** / **Open Index** / **Open Coverage** shortcuts, clickable health reports that hide empty sections, and optional **Compile changes** (BYOK).
-- **Evidence Provenance Graph (Main Pane)**: After running **Check wiki** (or clicking **View graph** / **Trace this note** / **Evidence Wiki MCP: Open evidence graph for current course**), inspect a layered `Index → Concept Pages → Source Notes` graph with color-coded `current`, `stale`, and `missing` citation edges. Click any changed source to highlight every affected Wiki page upstream and open it without closing the graph. Scales cleanly to 150+ notes with 1-hop pagination and stacks vertically on mobile.
-- **Custom Nested Folders**: By default every top-level Markdown folder is indexed. To target specific nested roots, open **Settings → Evidence Wiki MCP → Course folders → Browse folders**, pick folders with fuzzy search, preview counts and `<root>/Wiki/` paths, and click **Apply course folders**.
+- **Folders Tab**: Shows per-root **current-citation coverage progress bars**, zero-Wiki onboarding with a ready-to-copy prompt, non-zero issue badges (`All clear` when clean), **View graph** / **Open Index** / **Open Coverage** shortcuts, clickable health reports that hide empty sections, and optional **Compile changes** (BYOK).
+- **Evidence Provenance Graph (Main Pane)**: After running **Check wiki** (or clicking **View graph** / **Trace this note** / **Evidence Wiki MCP: Open evidence graph for current folder**), inspect a layered `Index → Concept Pages → Source Notes` graph with color-coded `current`, `stale`, and `missing` citation edges. Click any changed source to highlight every affected Wiki page upstream and open it without closing the graph. Scales cleanly to 150+ notes with 1-hop pagination and stacks vertically on mobile.
+- **Custom Nested Folders**: Open **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** to choose specific roots, preview note counts and Wiki paths, and click **Apply indexed folders**.
 
 ---
 
@@ -146,7 +146,15 @@ Two companion skills are included for compatible AI clients:
 <details>
 <summary><strong>Local stdio bridge &amp; headless CLI mode (Claude Desktop / offline automation)</strong></summary>
 
-Build the standalone Node.js entry (`Node.js 20+`):
+The stdio bridge requires Node.js 20+. Once the npm package is published, run it without a local build:
+
+```sh
+npx --yes -- obsidian-course-wiki --vault "/path/to/Vault" --standalone
+```
+
+Set **Stdio entry** to `npx` in plugin settings to generate that launcher in **Stdio config**. Omit `--standalone` to let the CLI detect a running Obsidian instance.
+
+For a custom local entry, build from source:
 
 ```sh
 npm ci && npm run build
@@ -157,17 +165,17 @@ Set **Stdio entry** in plugin settings to the absolute path of `course-wiki-mcp.
 
 When started, the CLI checks whether Obsidian's loopback MCP server is already serving the same vault:
 - If running → bridges requests to Obsidian (forwarding negotiated protocol version and `COURSE_WIKI_TOKEN`).
-- Otherwise (or with `--standalone`) → indexes the vault directly in headless mode, reading **Course folders** from `data.json` (override with repeated `--course <path>`).
+- Otherwise (or with `--standalone`) → indexes the vault directly in headless mode, reading **Indexed folders** from `data.json` (override with repeated `--course <path>`; use `--course .` for root-level notes and their Wiki).
 - Pass `--config-dir <dir>` for custom Obsidian config folders (default `.obsidian`), and `--allow-write` to enable headless `Wiki/` writes.
 
-Example `claude_desktop_config.json` / T3 Code entry:
+Example `claude_desktop_config.json` / T3 Code entry using the npm package:
 
 ```json
 {
   "mcpServers": {
     "course-wiki": {
-      "command": "node",
-      "args": ["/path/to/course-wiki-mcp.mjs", "--vault", "/path/to/Vault"]
+      "command": "npx",
+      "args": ["--yes", "--", "obsidian-course-wiki", "--vault", "/path/to/Vault"]
     }
   }
 }
@@ -179,7 +187,7 @@ claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mj
 codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
 ```
 
-On Windows, set **Stdio entry** to a path such as `C:\Tools\course-wiki-mcp.mjs` and set **Node executable** to the full path to `node.exe` if needed.
+For a custom local entry in client JSON, set `command` to `node` and set `args` to `["/path/to/course-wiki-mcp.mjs", "--vault", "/path/to/Vault"]`. On Windows, if your client cannot launch `npx`, set **Stdio entry** to a local path such as `C:\Tools\course-wiki-mcp.mjs` and **Node executable** to the full path to `node.exe`.
 
 </details>
 

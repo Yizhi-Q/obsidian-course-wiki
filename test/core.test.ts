@@ -12,8 +12,8 @@ import { LlmCompiler, type ChatRequest } from "../src/core/llm-compiler.ts";
 import { readHttpJson, requestHttp } from "../cli/http-client.mts";
 import { parseMarkdown } from "../src/core/markdown-parser.ts";
 import { hash } from "../src/core/bytes.ts";
-import { classify } from "../src/core/vault-scanner.ts";
-import { fixture, lab, lecture, map, original, revision } from "./fixture.ts";
+import { classify, indexTitle } from "../src/core/vault-scanner.ts";
+import { emptyVault, fixture, lab, lecture, map, original, revision } from "./fixture.ts";
 
 void test("Markdown parser retains heading ranges, aliases, anchors, escaped cells and complete quoted tables", () => {
   const parsed = parseMarkdown(original.replaceAll("\n", "\r\n"));
@@ -46,7 +46,7 @@ void test("classification, bilingual search, exact text offsets, and versioned e
   t.after(data.close);
   const wiki = new CourseWiki(new NodeVaultStore(data.root), ["ignore-*"]);
   await wiki.refresh();
-  assert.deepEqual(wiki.list().map(item => [item.course, item.notes]), [["DEMO101", 7], ["DEMO202", 1]]);
+  assert.deepEqual(wiki.list().map(item => [item.course, item.notes]), [[".", 1], ["DEMO101", 7], ["DEMO202", 1]]);
   assert.deepEqual(wiki.findCourse("DEMO101").notes.map(note => note.role).sort(), ["cheatsheet", "lab", "lecture", "map", "quiz", "revision", "revision"]);
   assert.equal(classify("DEMO101/Wiki/foo.md", "lecture"), "wiki");
   assert.equal(classify("DEMO101/Project Plan.md"), "other");
@@ -868,4 +868,114 @@ void test("large 155-note course caps graph rendering at 40 nodes / 80 edges and
   const page2 = projectEvidenceGraph(graph, report, { filter: "all", focus: hubPath, page: 2 });
   assert.equal(page2.neighborPage, 2);
   assert.notDeepEqual(page1.visibleNodes.map(n => n.path), page2.visibleNodes.map(n => n.path));
+});
+
+void test("flat vaults index, read, cite, audit and compile root-level notes", async t => {
+  const vault = await emptyVault();
+  t.after(vault.close);
+  const source = "# Inbox\n\n[[./Notes#Research]]\n\n| Metric | Result |\n| --- | --- |\n| Recall | 91% |\n";
+  await vault.write("Inbox.md", source);
+  await vault.write("Notes.md", "# Research\nLongitudinal observations.\n");
+  const store = new NodeVaultStore(vault.root);
+  const wiki = new CourseWiki(store);
+  await wiki.refresh();
+  assert.deepEqual(wiki.courseIds(), ["."]);
+  assert.equal(wiki.list()[0].display_name, "Vault root");
+  assert.equal(wiki.activeCourse("Inbox.md"), ".");
+  assert.deepEqual(wiki.changes(".").added, ["Inbox.md", "Notes.md"]);
+
+  const [hit] = wiki.search({ course: ".", query: "Recall", role: "table" });
+  assert.equal(hit.path, "Inbox.md");
+  assert.equal((await wiki.reader.read({ evidence_id: hit.evidence_id })).freshness, "current");
+  const table = await wiki.reader.table({ path: "Inbox.md", table_index: 1 });
+  assert.ok("rows" in table);
+  assert.deepEqual(table.rows, [["Recall", "91%"]]);
+  assert.equal((await wiki.related("Inbox.md")).outgoing[0].path, "Notes.md");
+  assert.equal((await wiki.related("Notes.md")).backlinks[0].source, "Inbox.md");
+
+  const page = await wiki.writePage(".", "Concepts/Recall.md", "# Recall\nManual context.\n", ["Inbox.md"], null);
+  const section = await wiki.writePage(".", "Concepts/Recall.md", "[[Notes#Research]]", ["Notes.md"], page.content_hash, {
+    section_id: "research",
+  });
+  assert.equal(section.path, "Wiki/Concepts/Recall.md");
+  assert.match(await readFile(join(vault.root, section.path), "utf8"), /Manual context\.[\s\S]*section-start research/);
+  const index = await wiki.writePage(".", indexTitle(".") + ".md", "# Index\n[[Concepts/Recall]]", [], null);
+  assert.equal(index.path, "Wiki/00 - Vault Wiki Index.md");
+  assert.equal(wiki.activeCourse(index.path), ".");
+  assert.deepEqual(wiki.noteContext("Inbox.md")?.citingPages, [section.path]);
+  assert.deepEqual(wiki.noteContext(section.path)?.sources.map(item => item.path), ["Inbox.md", "Notes.md"]);
+  assert.deepEqual(wiki.changes(".").unchanged, ["Inbox.md", "Notes.md"]);
+  const report = await wiki.verify(".");
+  assert.equal(report.index_path, index.path);
+  assert.deepEqual(report.verified_sources, ["Inbox.md", "Notes.md"]);
+  assert.deepEqual(report.broken_links, []);
+  const { graph } = await wiki.verifyWithGraph(".");
+  assert.ok(graph.nodes.some(node => node.path === "Inbox.md" && node.status === "verified"));
+
+  await wiki.refresh();
+  assert.deepEqual((await wiki.verify(".")).verified_sources, report.verified_sources);
+  await vault.write("Inbox.md", source.replace("91%", "93%"));
+  await wiki.refreshPaths([{ path: "Inbox.md" }]);
+  assert.deepEqual(wiki.changes(".").source_changed, [section.path]);
+  assert.deepEqual((await wiki.verify(".")).stale_sources, ["Inbox.md"]);
+  const compiler = new LlmCompiler(wiki, { baseUrl: "https://example.com", apiKey: "dummy", model: "example" },
+    () => Promise.resolve(modelResponse("A source-grounded summary.")));
+  const compiled = await compiler.compile(".");
+  assert.deepEqual(compiled.failed, []);
+  assert.deepEqual(compiled.compiled, ["Inbox.md", "Notes.md"]);
+  assert.match(await readFile(join(vault.root, "Wiki/Compiled/Inbox.md"), "utf8"), /\[\[Inbox\]\]/);
+  assert.deepEqual((await wiki.verify(".")).verified_sources, ["Inbox.md", "Notes.md"]);
+  assert.equal(await readFile(join(vault.root, "Inbox.md"), "utf8"), source.replace("91%", "93%"));
+});
+
+void test("automatic and explicit roots assign mixed vault notes exactly once through incremental changes", async t => {
+  const vault = await emptyVault();
+  t.after(vault.close);
+  await Promise.all([
+    vault.write("ML-101/Lecture 1.md", "# Models\nShared-term.\n"),
+    vault.write("ML-101/Wiki/Old.md", "# ML Wiki\nShared-term.\n"),
+    vault.write("ML-101/Nested/Deep.md", "# Deep\nShared-term.\n"),
+    vault.write("Other/Note.md", "# Other\nShared-term.\n"),
+  ]);
+  const store = new NodeVaultStore(vault.root);
+  const wiki = new CourseWiki(store);
+  await wiki.refresh();
+  assert.deepEqual(wiki.courseIds(), ["ML-101", "Other"]);
+  await vault.write("Inbox.md", "# Inbox\nShared-term.\n");
+  await wiki.refreshPaths([{ path: "Inbox.md" }]);
+  assert.deepEqual(wiki.courseIds(), [".", "ML-101", "Other"]);
+  await assert.rejects(wiki.writePage(".", "../ML-101/Wiki/Old.md", "unsafe"), /Invalid/);
+  await assert.rejects(wiki.writePage(".", "Bad citation.md", "unsafe", ["ML-101/Lecture 1.md"]), /indexed source in this course/);
+  await wiki.writePage(".", "Topics/Root.md", "# Root Wiki\nShared-term.\n", ["Inbox.md"]);
+  const paths = wiki.courseIds().flatMap(course => wiki.findCourse(course).notes.map(note => note.path));
+  assert.equal(new Set(paths).size, paths.length);
+  assert.deepEqual(wiki.findCourse(".").notes.map(note => note.path), ["Inbox.md", "Wiki/Topics/Root.md"]);
+  assert.equal(wiki.activeCourse("ML-101/Wiki/Old.md"), "ML-101");
+  assert.deepEqual(wiki.search({ course: ".", query: "Shared-term", mode: "exact" }).map(hit => hit.path).sort(), ["Inbox.md", "Wiki/Topics/Root.md"]);
+  assert.equal(await readFile(join(vault.root, "ML-101/Wiki/Old.md"), "utf8"), "# ML Wiki\nShared-term.\n");
+
+  const nested = new CourseWiki(store, [], undefined, undefined, ["ML-101/Nested"]);
+  await nested.refresh();
+  assert.deepEqual(nested.courseIds(), ["ML-101/Nested"]);
+  assert.equal(nested.activeCourse("Inbox.md"), undefined);
+  assert.equal((await nested.reader.read({ path: "Inbox.md" })).freshness, "gone");
+  assert.deepEqual(nested.findCourse("ML-101/Nested").notes.map(note => note.path), ["ML-101/Nested/Deep.md"]);
+
+  const explicit = new CourseWiki(store, [], undefined, undefined, [".", "ML-101", "ML-101/Nested"]);
+  await explicit.refresh();
+  assert.deepEqual(explicit.courseIds(), [".", "ML-101", "ML-101/Nested"]);
+  assert.deepEqual(explicit.findCourse(".").notes.map(note => note.path), ["Inbox.md", "Wiki/Topics/Root.md"]);
+  assert.deepEqual(explicit.findCourse("ML-101").notes.map(note => note.path), ["ML-101/Lecture 1.md", "ML-101/Wiki/Old.md"]);
+  assert.deepEqual(explicit.findCourse("ML-101/Nested").notes.map(note => note.path), ["ML-101/Nested/Deep.md"]);
+  assert.equal(explicit.activeCourse("Other/Note.md"), undefined);
+
+  await rename(join(vault.root, "Wiki/Topics"), join(vault.root, "Wiki/Updated"));
+  await wiki.refreshPaths([{ path: "Wiki/Topics", subtree: true, removed: true }, { path: "Wiki/Updated", subtree: true }]);
+  assert.deepEqual(wiki.findCourse(".").notes.map(note => note.path), ["Inbox.md", "Wiki/Updated/Root.md"]);
+  await rm(join(vault.root, "Wiki"), { recursive: true });
+  await wiki.refreshPaths([{ path: "Wiki", subtree: true, removed: true }]);
+  assert.deepEqual(wiki.findCourse(".").notes.map(note => note.path), ["Inbox.md"]);
+  await unlink(join(vault.root, "Inbox.md"));
+  await wiki.refreshPaths([{ path: "Inbox.md", removed: true }]);
+  assert.deepEqual(wiki.courseIds(), ["ML-101", "Other"]);
 });

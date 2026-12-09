@@ -1,7 +1,7 @@
 import { TFile, type DataAdapter, type FileManager, type Vault } from "obsidian";
 import { decode, hash } from "../core/bytes.ts";
 import { assertPageVersion, pageVersion } from "../core/page-version.ts";
-import { dirname, relativePath, safeParts } from "../core/vault-path.ts";
+import { dirname, relativePath, rootWikiDirectory, safeParts } from "../core/vault-path.ts";
 import type { VaultEntry, VaultStore } from "../core/vault-store.ts";
 
 const locks = new WeakMap<Vault, Set<string>>();
@@ -66,7 +66,7 @@ export class ObsidianVaultStore implements VaultStore {
     for (const [index, part] of parts.entries()) {
       directory = directory ? `${directory}/${part}` : part;
       let stat = await this.adapter.stat(directory);
-      if (!stat && create && index > 0) {
+      if (!stat && create && (index > 0 || part === rootWikiDirectory)) {
         await this.vault.createFolder(directory);
         stat = await this.adapter.stat(directory);
       }

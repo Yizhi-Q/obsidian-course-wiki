@@ -1,5 +1,5 @@
 import { decode, hash } from "./bytes.ts";
-import { basename, relativePath } from "./vault-path.ts";
+import { basename, coursePrefix, relativePath, rootWikiDirectory, vaultRootId, wikiDirectory } from "./vault-path.ts";
 import type { VaultStore } from "./vault-store.ts";
 import { normalize, parseMarkdown, type ParsedMarkdown } from "./markdown-parser.ts";
 
@@ -9,15 +9,19 @@ export const removedSourceMarker = "<!-- course-wiki:source-removed -->";
 export const roles = ["wiki", "map", "lecture", "quiz", "lab", "revision", "cheatsheet", "other"] as const;
 export type Role = typeof roles[number];
 export const indexTitle = (course: string) => {
+  if (course === vaultRootId) return "00 - Vault Wiki Index";
   const name = basename(course);
   return `00 - ${name.match(/^[A-Z]+\d+\b/i)?.[0] ?? name} Wiki Index`;
 };
 
 export function normalizeCourseFolders(folders: string[]) {
-  return [...new Set(folders.map(folder => relativePath(folder.trim().replace(/[/\\]+$/, ""))))];
+  return [...new Set(folders.map(folder => {
+    const path = folder.trim().replace(/[/\\]+$/, "");
+    return path === vaultRootId ? vaultRootId : relativePath(path);
+  }))];
 }
 
-export const courseDisplayName = (course: string) => basename(course) === course ? course :
+export const courseDisplayName = (course: string) => course === vaultRootId ? "Vault root" : basename(course) === course ? course :
   `${basename(course)} (${course.slice(0, course.lastIndexOf("/"))})`;
 
 export const within = (path: string, root: string) => path === root || path.startsWith(root + "/");
@@ -79,8 +83,11 @@ export interface Course {
   state_error?: string;
 }
 
-export function classify(path: string, type?: string, course = relativePath(path).split("/")[0]): Role {
-  path = relativePath(path).slice(course.length + 1);
+export function classify(path: string, type?: string, course?: string): Role {
+  path = relativePath(path);
+  const root = path.split("/")[0];
+  course ??= root === path || root === rootWikiDirectory ? vaultRootId : root;
+  path = path.slice(coursePrefix(course).length);
   const [first] = path.split("/");
   const title = normalize(basename(path).replace(/\.md$/i, ""));
   const parent = normalize(path.split("/").slice(0, -1).join(" ")).replace(/[_-]+/g, " ");
@@ -130,11 +137,12 @@ export class VaultScanner {
   }
 
   async readState(course: string): Promise<WikiState> {
-    return this.parseState(course, await this.readFile(`${course}/Wiki/${stateName}`));
+    return this.parseState(course, await this.readFile(`${wikiDirectory(course)}/${stateName}`));
   }
 
   parseState(course: string, raw: Uint8Array | null): WikiState {
-    if (this.courseRootFor(`${course}/Wiki/${stateName}`) !== course) throw new Error("Invalid course");
+    const wikiPrefix = `${wikiDirectory(course)}/`;
+    if (this.courseRootFor(wikiPrefix + stateName) !== course) throw new Error("Invalid course");
     if (!raw) return emptyState();
     const data = JSON.parse(decode(raw)) as WikiState;
     const validHashes = (record: unknown) => record && typeof record === "object" && !Array.isArray(record) &&
@@ -148,7 +156,7 @@ export class VaultScanner {
         (page.compiled_source === undefined || (typeof page.compiled_source === "string" && Boolean(page.compiled_source))) &&
         (page.compiled_source_hash === undefined || (typeof page.compiled_source_hash === "string" && sha.test(page.compiled_source_hash) && page.compiled_source !== undefined)) &&
         (page.sections === undefined ? page.base_sources === undefined : validSections(page.sections) && validHashes(page.base_sources)))) {
-      throw new Error(`Invalid Wiki state: ${course}/Wiki/${stateName}`);
+      throw new Error(`Invalid Wiki state: ${wikiPrefix}${stateName}`);
     }
     const normalizeKeys = <T>(entries: Record<string, T>, prefix: string, value: (item: T) => T) => {
       const normalized = new Map<string, T>();
@@ -161,11 +169,11 @@ export class VaultScanner {
       }
       return Object.fromEntries(normalized);
     };
-    const sources = (entries: WikiState["sources"]) => normalizeKeys(entries, course + "/", value => value);
+    const sources = (entries: WikiState["sources"]) => normalizeKeys(entries, coursePrefix(course), value => value);
     return {
       version: 1,
       sources: sources(data.sources),
-      pages: normalizeKeys(data.pages, course + "/Wiki/", page => ({
+      pages: normalizeKeys(data.pages, wikiPrefix, page => ({
         ...page, sources: sources(page.sources),
         ...(page.compiled_source ? { compiled_source: Object.keys(sources({ [page.compiled_source]: page.hash }))[0] } : {}),
         ...(page.sections ? {
@@ -195,16 +203,19 @@ export class VaultScanner {
   }
 
   private courseRootFor(path: string) {
-    if (this.explicit.size) return this.courseFolders.find(root => path.startsWith(root + "/"));
     const separator = path.indexOf("/");
-    return separator < 0 ? undefined : path.slice(0, separator);
+    if ((!this.explicit.size || this.explicit.has(vaultRootId)) &&
+        (separator < 0 || path.startsWith(`${rootWikiDirectory}/`))) return vaultRootId;
+    if (this.explicit.size) return this.courseFolders.find(root => root !== vaultRootId && path.startsWith(coursePrefix(root)));
+    return path.slice(0, separator);
   }
 
   courseFor(path: string) {
     if (this.configDir && within(path, this.configDir)) return undefined;
     const course = this.courseRootFor(path);
-    if (!course || course.split("/").some(part => part.startsWith(".")) || (!this.explicit.size && this.excluded(course))) return undefined;
-    const relative = path.slice(course.length + 1).split("/");
+    if (!course || (course !== vaultRootId && (course.split("/").some(part => part.startsWith(".")) ||
+      (!this.explicit.size && this.excluded(course))))) return undefined;
+    const relative = path.slice(coursePrefix(course).length).split("/");
     return relative.slice(0, -1).some(part => this.excluded(part)) ? undefined : course;
   }
 
@@ -212,13 +223,13 @@ export class VaultScanner {
     return /\.md$/i.test(path) && !this.excluded(basename(path)) ? this.courseFor(path) : undefined;
   }
 
-  private async discover(directory: string): Promise<string[]> {
+  private async discover(directory: string, course: string): Promise<string[]> {
     if (this.configDir && within(directory, this.configDir)) return [];
     const entries = await this.store.list(directory);
     const paths = await Promise.all(entries.map(async ({ name, kind }) => {
-      const path = directory + "/" + name;
-      if (this.excluded(name) || this.explicit.has(path) || this.configDir === path) return [];
-      return kind === "directory" ? this.discover(path) : /\.md$/i.test(name) ? [path] : [];
+      const path = directory ? `${directory}/${name}` : name;
+      if (kind === "file") return this.indexesMarkdown(path) === course ? [path] : [];
+      return this.courseFor(`${path}/note.md`) === course ? this.discover(path, course) : [];
     }));
     return paths.flat();
   }
@@ -248,10 +259,11 @@ export class VaultScanner {
   }
 
   async scan() {
-    const roots = this.explicit.size ? this.courseFolders : (await this.store.list("")).filter(entry =>
-      entry.kind === "directory" && entry.name !== this.configDir && !this.excluded(entry.name)).map(entry => entry.name);
+    const roots = this.explicit.size ? this.courseFolders : [vaultRootId, ...(await this.store.list("")).filter(entry =>
+      entry.kind === "directory" && entry.name !== rootWikiDirectory && entry.name !== this.configDir &&
+      !this.excluded(entry.name)).map(entry => entry.name)];
     const paths = (await Promise.all(roots.map(async course =>
-      (await this.discover(course)).map(path => ({ course, path }))))).flat();
+      (await this.discover(course === vaultRootId ? "" : course, course)).map(path => ({ course, path }))))).flat();
     const notes = await mapLimited(paths, ({ course, path }) => this.readNote(path, course, this.groups.get(course)?.get(path)));
     const groups = new Map(roots.map(course => [course, new Map<string, Note>()]));
     for (const note of notes) if (note) groups.get(note.course)!.set(note.path, note);
@@ -272,24 +284,24 @@ export class VaultScanner {
       if (subtree) {
         for (const file of reads.keys()) if (within(file, path)) reads.delete(file);
         for (const [course, notes] of this.groups) {
-          if (!within(path, course) && !within(course, path)) continue;
+          if (!within(path, wikiDirectory(course)) && !within(path, course) && !within(course, path)) continue;
           for (const file of notes.keys()) if (within(file, path)) removals.set(file, course);
-          if (within(`${course}/Wiki`, path)) states.add(course);
+          if (within(wikiDirectory(course), path)) states.add(course);
         }
         if (!removed) {
           const owner = this.courseFor(path + "/note.md");
           const roots = new Set([...this.courseFolders.filter(root => within(root, path)), ...(owner ? [owner] : [])]);
           for (const course of roots) {
             const directory = within(course, path) ? course : path;
-            for (const file of await this.discover(directory)) reads.set(file, course);
-            if (within(`${course}/Wiki`, path)) states.add(course);
+            for (const file of await this.discover(directory, course)) reads.set(file, course);
+            if (within(wikiDirectory(course), path)) states.add(course);
           }
         }
         continue;
       }
       const course = this.courseFor(path);
       if (!course) continue;
-      if (path === `${course}/Wiki/${stateName}`) states.add(course);
+      if (path === `${wikiDirectory(course)}/${stateName}`) states.add(course);
       else if (this.indexesMarkdown(path)) {
         if (removed) {
           reads.delete(path);
@@ -297,6 +309,7 @@ export class VaultScanner {
         } else reads.set(path, course);
       }
     }
+    for (const course of reads.values()) if (!this.states.has(course)) states.add(course);
     const results = await mapLimited([...reads], async ([path, course]) => ({
       path, course, note: await this.readNote(path, course, this.groups.get(course)?.get(path)),
     }));

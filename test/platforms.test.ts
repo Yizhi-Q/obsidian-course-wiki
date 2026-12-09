@@ -78,6 +78,9 @@ void test("Windows MCP configurations preserve executable and vault paths as ind
   const parse = (config: string) => (JSON.parse(config) as { mcpServers: { "course-wiki": unknown } }).mcpServers["course-wiki"];
   const stdio = parse(mcpConfig(settings, root, "stdio", "json"));
   assert.deepEqual(stdio, { type: "stdio", command: nodeCommand, args: expected });
+  assert.deepEqual(parse(mcpConfig({ ...settings, stdioEntry: "npx" }, root, "stdio", "json", "Custom Config")), {
+    type: "stdio", command: "npx", args: ["--yes", "--", "obsidian-course-wiki", "--vault", root, "--port", "37215", "--config-dir", "Custom Config"],
+  });
   assert.ok(mcpConfig(settings, root, "stdio", "codex").includes(`args = ${JSON.stringify(expected)}`));
   assert.deepEqual(parse(mcpConfig({ ...settings, nodeCommand: "" }, root, "stdio", "json", "Custom Config")),
     { type: "stdio", command: "node", args: [...expected, "--config-dir", "Custom Config"] });
@@ -569,7 +572,7 @@ void test("desktop plugin serves the Vault API index and displays selectable MCP
     const stdioBox = sidebar.descendants().find(item => item.tag === "textarea")!;
     assert.ok(stdioBox.selected);
     assert.match(stdioBox.value, /"--config-dir",\s*"Custom Config"/);
-    assert.ok(sidebar.descendants().some(item => item.text.includes("set Stdio entry to the full path")));
+    assert.ok(sidebar.descendants().some(item => item.text.includes("Set Stdio entry to npx")));
     sidebar.descendants().find(item => item.tag === "button" && item.text === "HTTP config")!.dispatch("click");
     const httpBox = sidebar.descendants().find(item => item.tag === "textarea")!;
     assert.ok(httpBox.selected);
@@ -659,7 +662,7 @@ void test("mobile settings expose searchable folder previews and commands use th
     await plugin.onload();
     assert.equal(plugin["activeCourse"](), "Courses/CS102");
     const settings = app.settings();
-    assert.ok(settings.getSettingDefinitions().some(group => group.items.some(item => item.name === "Course folders")));
+    assert.ok(settings.getSettingDefinitions().some(group => group.items.some(item => item.name === "Indexed folders")));
     settings.display();
     const preview = settings.containerEl.descendants().map(item => item.text);
     for (const root of roots) assert.ok(preview.some(text => text.includes(`${root} · 1 notes · ${root}/Wiki/`)));
@@ -683,7 +686,7 @@ void test("mobile workbench follows course filters, highlights safe text and jum
     const sidebar = app.sidebar.view!.contentEl;
     const find = (tag: string, text: string) => sidebar.descendants().find(item => item.tag === tag && item.text === text);
     const scope = (name: string) => sidebar.descendants().find(item => item.options.attr?.["aria-label"] === name)!;
-    const input = scope("Search course notes");
+    const input = scope("Search indexed notes");
     input.value = "CNN";
     input.dispatch("input");
     app.flushTimers();
@@ -692,7 +695,7 @@ void test("mobile workbench follows course filters, highlights safe text and jum
     app.setActiveFile(other);
     assert.ok(find("button", "Lecture 2.md"));
     assert.equal(find("button", "Week 10 - Vision.md"), undefined);
-    const course = scope("Search course");
+    const course = scope("Search folder");
     course.value = "all";
     course.dispatch("change");
     const tags = scope("Frontmatter tag");
@@ -761,8 +764,8 @@ void test("mobile zero-course workbench opens the course folder settings", async
     await plugin.onload();
     await plugin.openSidebar();
     const sidebar = app.sidebar.view!.contentEl;
-    assert.ok(sidebar.descendants().some(item => item.text === "No courses indexed"));
-    sidebar.descendants().find(item => item.tag === "button" && item.text === "Configure course folders")!.click();
+    assert.ok(sidebar.descendants().some(item => item.text === "No folders indexed"));
+    sidebar.descendants().find(item => item.tag === "button" && item.text === "Configure indexed folders")!.click();
     assert.deepEqual(app.openedSettings, ["course-wiki"]);
     assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
   } finally {
@@ -788,7 +791,7 @@ void test("course folder browser stages nested selections and applies the previe
     };
     for (let attempt = 0; attempt < 2; attempt++) {
       button("Browse folders").click();
-      assert.deepEqual(Array.from(app.picker().getItems(), folder => folder.path), ["Courses", "DEMO101"]);
+      assert.deepEqual(Array.from(app.picker().getItems(), folder => folder.path), ["", "Courses", "DEMO101"]);
       choose("Courses");
       choose("Spring");
       choose("Up one folder");
@@ -798,7 +801,7 @@ void test("course folder browser stages nested selections and applies the previe
     }
     assert.equal(tab.containerEl.descendants().find(el => el.tag === "textarea")?.value, "Courses/Spring/CS101");
     assert.deepEqual(Array.from(plugin.wiki.courseIds()), ["DEMO101"]);
-    button("Apply course folders").click();
+    button("Apply indexed folders").click();
     await plugin["settingsQueue"];
     assert.deepEqual(Array.from(plugin.wiki.courseIds()), ["Courses/Spring/CS101"]);
     assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
@@ -833,7 +836,7 @@ void test("this note follows the open file with a pinned search, verified covera
     assert.ok(app.notices.includes("The note changed. Choose a table from the refreshed list."));
     assert.ok(item("1. Model · Accuracy · Sign · lines 15–19"));
     assert.ok(item("Coverage · Stale citation"));
-    const select = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search course")!;
+    const select = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search folder")!;
     select.value = "all";
     select.dispatch("change");
     app.setActiveFile(concept.path);
@@ -927,7 +930,7 @@ void test("tabbed Evidence Wiki MCP UI switches tabs, clears search, shows cover
     assert.equal(panels[1].hasClass("is-hidden"), true);
     assert.equal(panels[2].hasClass("is-hidden"), true);
 
-    const input = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search course notes")!;
+    const input = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search indexed notes")!;
     const clearBtn = root.descendants().find(el => el.options.attr?.["aria-label"] === "Clear search")!;
     assert.equal(clearBtn.hasClass("is-hidden"), true);
     input.value = "CNN";
@@ -990,7 +993,7 @@ void test("Courses tab explains citation coverage and guides zero-wiki folders w
     assert.ok(searchBtn);
     searchBtn.click();
     assert.equal(panels[0].hasClass("is-hidden"), false);
-    const searchInput = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search course notes")!;
+    const searchInput = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search indexed notes")!;
     assert.equal(searchInput.focused, true);
 
     await plugin.wiki.writePage("DEMO101", "Draft.md", "# Handwritten Wiki Draft");
@@ -1143,5 +1146,50 @@ void test("sidebar and graph styles adapt to the width of their panes", async ()
   assert.match(css, /@container evidence-wiki-graph \(max-width: 648px\)[\s\S]*?\.course-wiki-graph-columns\s*\{[^}]*flex-direction: column/);
   for (const selector of ["filters", "pager"]) {
     assert.match(css, new RegExp(`\\.course-wiki-graph-${selector}\\s*\\{[^}]*flex-wrap: wrap`));
+  }
+});
+
+void test("mobile flat-vault sidebar, settings, Wiki writes and evidence graph work at the vault root", async () => {
+  const app = fixtureApp(false, ["."]);
+  const source = "# Inbox\n\n| Method | Result |\n| --- | --- |\n| Interpolation | 42 |";
+  await app.vault.createBinary("Inbox.md", new TextEncoder().encode(source).buffer);
+  await app.vault.createBinary("Notes.md", new TextEncoder().encode("# Follow-up").buffer);
+  app.setActiveFile("Inbox.md");
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  const manifest = JSON.parse(await readFile(new URL("../dist/manifest.json", import.meta.url), "utf8")) as { isDesktopOnly: boolean };
+  assert.equal(manifest.isDesktopOnly, false);
+  assert.doesNotMatch(bundle, /\binnerHTML\b|navigator\.clipboard|\bvault\.delete\s*\(/i);
+  runInNewContext(bundle, app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    assert.deepEqual(Array.from(plugin.wiki.courseIds()), ["."]);
+    assert.equal(plugin.activeCourse(), ".");
+    await plugin.openSidebar();
+    app.settings().display();
+    assert.ok(app.settings().containerEl.descendants().some(el => el.text === "Vault root · . · 2 notes · Wiki/"));
+    const sidebar = app.sidebar.view!.contentEl;
+    assert.ok(sidebar.descendants().some(el => el.text === "Folders"));
+    assert.ok(sidebar.descendants().some(el => el.text === "Active folder · Vault root"));
+    const input = sidebar.descendants().find(el => el.options.attr?.["aria-label"] === "Search indexed notes")!;
+    input.value = "Interpolation";
+    input.dispatch("input");
+    app.flushTimers();
+    assert.ok(sidebar.descendants().some(el => el.tag === "button" && el.text === "Inbox.md"));
+    assert.ok(sidebar.descendants().some(el => el.text.includes("Method · Result")));
+
+    const page = await plugin.wiki.writePage(".", "Recall.md", "# Recall", ["Inbox.md"], null);
+    await plugin.wiki.writePage(".", "00 - Vault Wiki Index.md", "# Index\n[[Recall]]", [], null);
+    assert.equal(page.path, "Wiki/Recall.md");
+    assert.ok(app.files.has("Wiki/.wiki_state.json"));
+    assert.equal(new TextDecoder().decode(app.files.get("Inbox.md")), source);
+    await plugin.openEvidenceGraph(".", { focus: "Inbox.md" });
+    const graph = app.graphLeaves.find(leaf => leaf.view?.getViewType() === "course-wiki-graph")?.view;
+    assert.ok(graph);
+    assert.ok(graph.contentEl.descendants().some(el => el.options.attr?.["data-path"] === "Inbox.md"));
+    assert.ok(graph.contentEl.descendants().some(el => el.text.includes("Wiki/Recall.md · cites (current)")));
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
+  } finally {
+    plugin.onunload();
   }
 });

@@ -1,6 +1,6 @@
 import { assertPageVersion, pageVersion } from "../src/core/page-version.ts";
 import type { Stats } from "node:fs";
-import { hasControlCharacters, safeParts, vaultPath, windowsSegment } from "../src/core/vault-path.ts";
+import { hasControlCharacters, rootWikiDirectory, safeParts, vaultPath, windowsSegment } from "../src/core/vault-path.ts";
 import type { VaultEntry, VaultStore } from "../src/core/vault-store.ts";
 
 interface NodeStoreRuntime {
@@ -83,7 +83,7 @@ export class NodeVaultStore implements VaultStore {
       const parent = current;
       current = nodePath.join(parent, part);
       const directory = index < parts.length - 1 || kind === "directory";
-      if (create && index > 0) {
+      if (create && (index > 0 || part === rootWikiDirectory)) {
         try { await fsp.mkdir(current); }
         catch (error) { if (!exists(error)) throw error; }
       }

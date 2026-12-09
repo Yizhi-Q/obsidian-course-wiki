@@ -1,6 +1,6 @@
 {
   "name": "obsidian-course-wiki",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "type": "module",
   "license": "Apache-2.0",
   "author": "Yizhi-Q",
@@ -12,20 +12,27 @@
   "engines": {
     "node": ">=20"
   },
+  "bin": {
+    "evidence-wiki-mcp": "./dist/course-wiki-mcp.mjs"
+  },
+  "files": [
+    "dist/course-wiki-mcp.mjs",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsx scripts/build.ts",
+    "prepack": "npm run build",
     "test": "npm run build && tsx --test test/core.test.ts test/mcp.test.ts test/platforms.test.ts",
     "acceptance:vault": "tsx scripts/acceptance.ts",
     "deploy:vault": "npm run build && tsx scripts/deploy.ts",
     "lint": "eslint --max-warnings 0 ."
   },
-  "dependencies": {
-    "@noble/hashes": "^1.8.0",
-    "yaml": "^2.9.1"
-  },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@noble/hashes": "^1.8.0",
     "@types/node": "^20.19.43",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
@@ -34,6 +41,7 @@
     "obsidian": "^1.16.0",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.74.0",
+    "yaml": "^2.9.1"
   }
 }

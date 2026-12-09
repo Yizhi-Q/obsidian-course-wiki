@@ -2,7 +2,7 @@ import { abortAfter, checkAbort } from "./abort.ts";
 import { decode, hash } from "./bytes.ts";
 import { normalizeWikiLinkPaths } from "./markdown-parser.ts";
 import { assertPageVersion, pageVersion } from "./page-version.ts";
-import { basename, relativePath } from "./vault-path.ts";
+import { basename, coursePrefix, relativePath, wikiDirectory } from "./vault-path.ts";
 import type { CourseWiki } from "./course-wiki.ts";
 import type { WriteOptions } from "./wiki-manager.ts";
 import { indexTitle, isSource, removedSourceMarker, type Note, type WikiState } from "./vault-scanner.ts";
@@ -25,7 +25,7 @@ const generated = "Compiled/";
 const automaticMarker = "<!-- course-wiki:generated -->";
 
 function pageName(source: Note) {
-  return `${generated}${source.path.slice(source.course.length + 1)}`;
+  return `${generated}${source.path.slice(coursePrefix(source.course).length)}`;
 }
 
 function sourceLink(path: string, heading?: string | null) {
@@ -114,7 +114,8 @@ export class LlmCompiler {
     const changes = this.wiki.changes(courseName);
     const sources = course.notes.filter(isSource).sort((a, b) => Number(b.role === "lecture") - Number(a.role === "lecture"));
     const byPath = new Map(course.notes.map(note => [note.path, note]));
-    const relative = `${courseName}/Wiki/`;
+    const relative = `${wikiDirectory(courseName)}/`;
+    const sourcePrefixLength = coursePrefix(courseName).length;
     const compiled: string[] = [];
     const removed: string[] = [];
     const failed: { path: string; reason: string }[] = [];
@@ -179,7 +180,7 @@ export class LlmCompiler {
         if ((!rebuild && !pendingTargets.length) || providerUnavailable) continue;
         onProgress(note.path);
         const related = sources.filter(item => item.path !== note.path && /(quiz|revision|cheatsheet)/.test(item.role) &&
-          sharedWeek(note.path.slice(courseName.length + 1), item.path.slice(courseName.length + 1))).map(item => sourceLink(item.path));
+          sharedWeek(note.path.slice(sourcePrefixLength), item.path.slice(sourcePrefixLength))).map(item => sourceLink(item.path));
         const tables = note.parsed.tables.map(table =>
           `- ${sourceLink(note.path, table.heading)} · lines ${table.line_start}–${table.line_end} · ${table.headers.join(" | ")}`);
         const summaries: string[] = [];

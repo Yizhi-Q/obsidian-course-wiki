@@ -14,13 +14,19 @@ export const original = [
   "Proof of convolution. ^convolution", "",
 ].join("\n");
 
-export async function fixture() {
+export async function emptyVault() {
   const root = await mkdtemp(join(tmpdir(), "Course Wiki 测试 "));
   const write = async (path: string, content: string) => {
     const location = join(root, path);
     await mkdir(dirname(location), { recursive: true });
     await writeFile(location, content);
   };
+  return { root, write, close: () => rm(root, { recursive: true, force: true }) };
+}
+
+export async function fixture() {
+  const vault = await emptyVault();
+  const { write } = vault;
   await Promise.all([
     write(lecture, original), write(lab, "# Experiments\nCompare 卷积 and 过拟合.\n"),
     write(revision, "# 错题\n从 PDDL 错题追溯规划条件。\n"),
@@ -33,5 +39,5 @@ export async function fixture() {
     write("Unlinked attachments/no.md", "# attachment"), write("ignore-me/no.md", "# extra excluded"),
     write("00 - Vault Map.md", "# Vault Map\n"),
   ]);
-  return { root, write, close: () => rm(root, { recursive: true, force: true }) };
+  return vault;
 }

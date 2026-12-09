@@ -75,7 +75,7 @@ export class EvidenceReader {
     const path = reference?.path ?? requested;
     if (!path) throw new Error("Provide evidence_id or path");
     if (reference && requested && requested !== path) throw new Error("evidence_id and path disagree");
-    if (!path.includes("/") || !/\.md$/i.test(path)) throw new Error("Provide an indexed course Markdown path");
+    if (!/\.md$/i.test(path)) throw new Error("Provide an indexed Markdown path");
     const indexed = this.findNote(path);
     if (!indexed) return { freshness: "gone" as const, path };
     const file = await this.scanner.readFile(path);

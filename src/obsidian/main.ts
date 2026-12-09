@@ -3,7 +3,7 @@ import { CourseWiki } from "../core/course-wiki.ts";
 import { compilerReady, LlmCompiler } from "../core/llm-compiler.ts";
 import type { CitationLocation, SearchInput } from "../core/search-engine.ts";
 import { hash } from "../core/bytes.ts";
-import type { VaultChange } from "../core/vault-scanner.ts";
+import { courseDisplayName, type VaultChange } from "../core/vault-scanner.ts";
 import { vaultPath } from "../core/vault-path.ts";
 import type { HttpMcp } from "../mcp/http.ts";
 import { errorMessage, Protocol, type ToolActivity } from "../mcp/protocol.ts";
@@ -94,24 +94,24 @@ export default class CourseWikiPlugin extends Plugin {
     });
     this.addSettingTab(new WikiSettingTab(this.app, this));
     this.addCommand({ id: "open-sidebar", name: "Open sidebar", callback: () => { void this.openSidebar(); } });
-    this.addCommand({ id: "focus-course-search", name: "Focus course search", callback: () => {
+    this.addCommand({ id: "focus-course-search", name: "Focus indexed note search", callback: () => {
       void this.openSidebar().then(view => view?.focusSearch()).catch(error => new Notice(errorMessage(error)));
     } });
     this.addCommand({ id: "rebuild-index", name: "Rebuild index", callback: () => { void this.rebuild(); } });
     if (this.desktopMcp) {
       this.addCommand({ id: "toggle-mcp", name: "Start or stop MCP server", callback: () => { void this.toggleServer(); } });
     }
-    this.addCommand({ id: "verify-current-course", name: "Check wiki for current course", checkCallback: checking => {
+    this.addCommand({ id: "verify-current-course", name: "Check wiki for current folder", checkCallback: checking => {
       const course = this.activeCourse();
       if (course && !checking) void this.verify(course);
       return Boolean(course);
     } });
-    this.addCommand({ id: "open-evidence-graph", name: "Open evidence graph for current course", checkCallback: checking => {
+    this.addCommand({ id: "open-evidence-graph", name: "Open evidence graph for current folder", checkCallback: checking => {
       const course = this.activeCourse();
       if (course && !checking) void this.openEvidenceGraph(course);
       return Boolean(course);
     } });
-    this.addCommand({ id: "compile-current-course", name: "Compile wiki for current course", checkCallback: checking => {
+    this.addCommand({ id: "compile-current-course", name: "Compile wiki for current folder", checkCallback: checking => {
       const course = this.activeCourse();
       const available = Boolean(course && compilerReady(this.settings.llm));
       if (available && !checking) void this.compile(course!);
@@ -169,7 +169,7 @@ export default class CourseWikiPlugin extends Plugin {
       }
       if (this.desktopMcp && (change === "http" || (change === "index" && this.settings.mcpEnabled))) await this.restartServer();
       this.updateSidebars(change === "index" ? undefined : new Set());
-    }).catch(error => { new Notice(`Course Wiki: ${errorMessage(error)}`); });
+    }).catch(error => { new Notice(`Evidence Wiki MCP: ${errorMessage(error)}`); });
     await this.settingsQueue;
   }
 
@@ -262,7 +262,7 @@ export default class CourseWikiPlugin extends Plugin {
         }
         for (const course of wiki.refreshLinks(metadata)) affected.add(course);
       } catch (error) {
-        new Notice(`Course Wiki indexing failed: ${errorMessage(error)}`);
+        new Notice(`Evidence Wiki MCP indexing failed: ${errorMessage(error)}`);
       }
     }
     if (!this.disposed) this.updateSidebars(affected);
@@ -358,7 +358,7 @@ export default class CourseWikiPlugin extends Plugin {
     if (!current) { new Notice("Source note has moved or been deleted"); return; }
     if (hash(current) !== location.content_hash) {
       const affected = await wiki.refreshPaths([{ path }]);
-      if (wiki !== this.wiki) { new Notice("Course settings changed. Search again."); return; }
+      if (wiki !== this.wiki) { new Notice("Indexing settings changed. Search again."); return; }
       this.updateSidebars(affected);
       if (!search && location.table_index !== undefined) {
         new Notice("The note changed. Choose a table from the refreshed list.");
@@ -404,7 +404,7 @@ export default class CourseWikiPlugin extends Plugin {
       for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
         if (leaf.view instanceof Sidebar) leaf.view.showReport(snapshot.report);
       }
-    } catch (error) { new Notice(`Course Wiki check failed: ${errorMessage(error)}`); }
+    } catch (error) { new Notice(`Evidence Wiki MCP check failed: ${errorMessage(error)}`); }
   }
 
   async compile(course: string) {
@@ -412,15 +412,15 @@ export default class CourseWikiPlugin extends Plugin {
     if (!compilerReady(this.settings.llm)) { this.openSettings(); return; }
     const controller = new AbortController();
     this.compiling.set(course, controller);
-    const progress = new Notice(`Compiling ${course}…`, 0);
+    const progress = new Notice(`Compiling ${courseDisplayName(course)}…`, 0);
     this.updateSidebars(new Set());
     try {
       await this.flushChanges();
       const compiler = new LlmCompiler(this.wiki, { ...this.settings.llm }, requestChat);
       const result = await compiler.compile(course, path => progress.setMessage(`Compiling ${path}…`), controller.signal);
-      new Notice(`Course Wiki: ${result.compiled.length} compiled, ${result.removed.length} removed, ${result.failed.length} failed. See Coverage.md.`);
+      new Notice(`Evidence Wiki MCP: ${result.compiled.length} compiled, ${result.removed.length} removed, ${result.failed.length} failed. See Coverage.md.`);
     } catch (error) {
-      if (!controller.signal.aborted) new Notice(`Course Wiki compilation failed: ${errorMessage(error)}`);
+      if (!controller.signal.aborted) new Notice(`Evidence Wiki MCP compilation failed: ${errorMessage(error)}`);
     } finally {
       progress.hide();
       this.compiling.delete(course);

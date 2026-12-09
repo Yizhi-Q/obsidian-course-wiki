@@ -1,5 +1,5 @@
 import { createRequire, isBuiltin } from "node:module";
-import { cp, mkdir, readFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -34,7 +34,7 @@ await Promise.all([
       supported: entry.format === "cjs" ? { "dynamic-import": false } : undefined,
       bundle: true,
       banner: { js: entry.format === "esm"
-        ? `${licenseBanner}\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);`
+        ? `#!/usr/bin/env node\n${licenseBanner}\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);`
         : licenseBanner },
       external: [...entry.external],
       metafile: true,
@@ -50,6 +50,7 @@ await Promise.all([
         }
       }
     }
+    if (entry.format === "esm") await chmod(new URL(entry.output, dist), 0o755);
   }),
   ...["manifest.json", "styles.css"].map(file => cp(new URL(`../${file}`, import.meta.url), new URL(file, dist))),
 ]);

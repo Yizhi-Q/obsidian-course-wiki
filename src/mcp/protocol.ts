@@ -86,7 +86,7 @@ interface ToolDefinition {
 export const tools: ToolDefinition[] = [
   {
     name: "wiki_list_courses",
-    description: "List indexed course or knowledge-base roots with note, Wiki, table, and summary change counts. Call first to discover valid vault-relative course IDs for other wiki_* tools. Returns {items:[{course,display_name,notes,markdown_bytes,wiki_pages,table_count,added,modified,deleted,stale,source_changed,page_edited,state_error?}]}. Use wiki_scan_changes when you need concrete changed file paths.",
+    description: "List indexed course or knowledge-base roots with note, Wiki, table, and summary change counts. Call first to discover valid vault-relative course IDs for other wiki_* tools. The ID '.' represents direct vault-root notes and the top-level Wiki/. Returns {items:[{course,display_name,notes,markdown_bytes,wiki_pages,table_count,added,modified,deleted,stale,source_changed,page_edited,state_error?}]}. Use wiki_scan_changes when you need concrete changed file paths.",
     inputSchema: paramsSchema({}),
     outputSchema: {
       type: "object",
@@ -123,7 +123,7 @@ export const tools: ToolDefinition[] = [
     name: "wiki_scan_changes",
     description: "Compare indexed source notes and Wiki pages against recorded dependency state without modifying files. Returns a single report when course is set, or {items:[...]} for all roots. Reports original-source paths in added/modified/deleted, and Wiki page paths in source_changed (cited sources modified or missing) and page_edited (Wiki page hash changed since last write; a page may appear in both). Use wiki_verify for index, link, and coverage diagnostics.",
     inputSchema: paramsSchema({
-      course: string("Optional vault-relative root path from wiki_list_courses (e.g. 'ML-101' or 'Courses/CS101'). Omit to scan all indexed roots."),
+      course: string("Optional vault-relative root path from wiki_list_courses (e.g. '.', 'ML-101', or 'Courses/CS101'). Omit to scan all indexed roots."),
     }),
     outputSchema: {
       type: "object",
@@ -188,7 +188,7 @@ export const tools: ToolDefinition[] = [
     description: "Read bounded source Markdown lines from an indexed note by evidence_id or vault-relative path. Returns lines, 1-based inclusive line_start/line_end, content_hash, freshness ('current', 'stale', or 'gone'), and optional next_line or next_char_offset cursors. Resume long single-line slices by passing next_char_offset as char_offset on the same line with context=0 and the same content_hash or evidence_id; resume later lines with next_line as line_start. A version mismatch returns freshness:'stale' with a reread reason rather than stale slice text; deleted files return freshness:'gone'. Use wiki_read_table for structured Markdown tables.",
     inputSchema: paramsSchema({
       evidence_id: string("Opaque locator returned by wiki_search or cited_sources; encodes path, version hash, and target line range."),
-      path: string("Vault-relative Markdown path (e.g. 'ML-101/Lecture 1.md') when not addressing by evidence_id."),
+      path: string("Vault-relative Markdown path (e.g. 'Inbox.md' or 'ML-101/Lecture 1.md') when not addressing by evidence_id."),
       content_hash: string("Expected 64-char SHA-256 hex hash of the source file; required when continuing char_offset pagination without evidence_id.", 64),
       heading: string("Optional heading title to scope the read to that Markdown section."),
       line_start: integer("Optional 1-based inclusive starting physical line number; pass previous next_line to continue reading."),
@@ -251,7 +251,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: "wiki_write_page",
-    description: "Write or update a Markdown page inside <course>/Wiki/ and record its cited source hashes (the only mutating tool; requires Allow MCP writes or --allow-write, otherwise returns isError:true). Supports full-page writes or targeted managed section updates via section_id while preserving handwritten content outside managed markers. Pass expected_page_hash from your latest read (or null for a new page; required when section_id is set). Page or citation hash mismatches fail with isError:true so you can re-read and merge. Returns {path,content_hash,cited_sources,section_id?}.",
+    description: "Write or update a Markdown page inside <course>/Wiki/ (top-level Wiki/ for course '.') and record its cited source hashes (the only mutating tool; requires Allow MCP writes or --allow-write, otherwise returns isError:true). Supports full-page writes or targeted managed section updates via section_id while preserving handwritten content outside managed markers. Pass expected_page_hash from your latest read (or null for a new page; required when section_id is set). Page or citation hash mismatches fail with isError:true so you can re-read and merge. Returns {path,content_hash,cited_sources,section_id?}.",
     inputSchema: paramsSchema({
       course: string("Vault-relative root path from wiki_list_courses whose Wiki/ folder will be written."),
       relative_path: string("Visible Markdown path relative to <course>/Wiki/ (e.g. 'Concepts/Gradient Descent.md'; no hidden segments or '..')."),

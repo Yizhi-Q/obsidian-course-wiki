@@ -67,9 +67,9 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 | **Codex** | 运行上方命令。如开启了 Token，附加 `--bearer-token-env-var COURSE_WIKI_TOKEN`。 |
 | **T3 Code** | 在本地环境 MCP Servers 添加名为 `course-wiki`、地址为 `http://127.0.0.1:37215/mcp` 的服务，新开会话即可。（[官方文档](https://t3code.atomgit.com/en/user/tools.html)） |
 | **Google Antigravity** | 在插件侧边栏顶部 MCP 条中选择 **Antigravity JSON → HTTP config**，合并到 `mcp_config.json`。（[官方文档](https://antigravity.google/docs/ide/mcp)） |
-| **Claude Desktop** | 使用下方本地 stdio 桥接配置（需一次 Node.js 20+ 源码构建生成 `course-wiki-mcp.mjs`，同时支持连到运行中的 Obsidian 与离线无头模式）。 |
+| **Claude Desktop** | 使用下方 stdio 桥接配置，需要 Node.js 20+。支持本地入口，npm 包发布后也可直接用 `npx` 运行。 |
 
-> **目录说明**：当前默认索引各顶层 Markdown 文件夹（或在 **Settings → Course folders** 中指定的嵌套目录）；直接放在 Vault 根目录、不在任何文件夹内的 `.md` 笔记暂不纳入索引。
+> **目录说明**：自动发现会将 Vault 根目录直属的 `.md` 文件索引为 **Vault root**（MCP ID 为 `.`），并分别索引各顶层文件夹。根目录索引涵盖直属 Markdown 文件与顶层 `Wiki/`，纯平铺 Vault 的索引页为 `Wiki/00 - Vault Wiki Index.md`。如需限定范围，可在 **Settings → Indexed folders** 中指定目录，并用 `.` 纳入 Vault 根目录。
 
 ### 3. 一分钟试玩内置示例 Vault（可选）
 
@@ -94,9 +94,9 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 - **This note 标签页**：随你当前阅读的笔记动态切换：
   - 阅读**原始笔记**时：展示覆盖状态（`Verified` / `Stale` / `Linked only` / `Unreachable` / `Uncovered`）、引用它的 Wiki 页面（**Cited by**），以及可一键选中整张含表头原表的 **Tables** 列表。
   - 阅读 **Wiki 页面**时：列出所有 **Registered sources** 的 `current` / `stale` / `missing` 状态，点击直达对应标题或 block。
-- **Courses 标签页**：以卡片形式展示每个知识根目录的**当前引用覆盖进度条**、零 Wiki 目录的首次编译 Prompt 引导、非零问题徽章（全部健康时显示 `All clear`）、**View graph** / **Open Index** / **Open Coverage** 快捷入口、自动隐藏空分组的体检报告，以及可选的 **Compile changes**（BYOK 编译）。
-- **Evidence Provenance Graph 证据血缘图（主编辑区）**：运行 **Check wiki** 后点 **View evidence graph**（或在 `Courses` 点 **View graph**、在 `This note` 点 **Trace this note**、或命令面板运行 **Open evidence graph for current course**），以 `Wiki Index → 概念页 → 原始资料` 三栏分层有向图直观查看绿（当前）/ 橙（已过期）/ 红虚线（缺失）引用关系；点选任意变更原文即可高亮受影响的上游 Wiki 页面并在保留图谱标签页的前提下直达笔记。支持 150+ 篇大库自动分页与移动端窄屏纵向浏览。
-- **自定义嵌套根目录**：默认自动发现顶层 Markdown 文件夹；在 **Settings → Evidence Wiki MCP → Course folders → Browse folders** 中可逐层模糊搜索并添加多个嵌套目录，实时预览笔记数和 `<root>/Wiki/` 输出路径。
+- **Folders 标签页**：以卡片形式展示每个知识根目录的**当前引用覆盖进度条**、零 Wiki 目录的首次编译 Prompt 引导、非零问题徽章（全部健康时显示 `All clear`）、**View graph** / **Open Index** / **Open Coverage** 快捷入口、自动隐藏空分组的体检报告，以及可选的 **Compile changes**（BYOK 编译）。
+- **Evidence Provenance Graph 证据血缘图（主编辑区）**：运行 **Check wiki** 后点 **View evidence graph**（或在 `Folders` 点 **View graph**、在 `This note` 点 **Trace this note**、或命令面板运行 **Open evidence graph for current folder**），以 `Wiki Index → 概念页 → 原始资料` 三栏分层有向图直观查看绿（当前）/ 橙（已过期）/ 红虚线（缺失）引用关系；点选任意变更原文即可高亮受影响的上游 Wiki 页面并在保留图谱标签页的前提下直达笔记。支持 150+ 篇大库自动分页与移动端窄屏纵向浏览。
+- **自定义嵌套根目录**：在 **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** 中可逐层模糊搜索并添加多个嵌套目录，实时预览笔记数和 Wiki 输出路径。
 
 ---
 
@@ -143,7 +143,15 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 <details>
 <summary><strong>本地 stdio 桥接与无头 CLI 模式（Claude Desktop / 离线自动化）</strong></summary>
 
-构建独立的 Node.js 入口（需要 Node.js 20+）：
+stdio 桥接需要 Node.js 20+。npm 包发布后，可直接运行：
+
+```sh
+npx --yes -- obsidian-course-wiki --vault "/path/to/Vault" --standalone
+```
+
+在插件设置的 **Stdio entry** 中填写 `npx`，即可在侧边栏生成对应的 **Stdio config**。省略 `--standalone` 时，CLI 会尝试连接运行中的 Obsidian。
+
+如需使用本地入口，可从源码构建：
 
 ```sh
 npm ci && npm run build
@@ -154,17 +162,17 @@ npm ci && npm run build
 
 启动时会自动检测同 Vault 的 Obsidian HTTP MCP：
 - 若正在运行 → 自动桥接请求到 Obsidian（自动透传协商协议版本与环境变量 `COURSE_WIKI_TOKEN`）。
-- 若未运行（或传入 `--standalone`）→ 无缝切为无头模式直接索引 Vault，并读取 `data.json` 中的 **Course folders**（可用多个 `--course <相对路径>` 覆盖）。
+- 若未运行（或传入 `--standalone`）→ 无缝切为无头模式直接索引 Vault，并读取 `data.json` 中的 **Indexed folders**（可用多个 `--course <相对路径>` 覆盖，`--course .` 表示 Vault 根目录及其 Wiki）。
 - 自定义配置目录请传 `--config-dir <目录名>`（默认 `.obsidian`）；无头写入需显式传入 `--allow-write`。
 
-`claude_desktop_config.json` / T3 Code 配置示例：
+使用 npm 包的 `claude_desktop_config.json` / T3 Code 配置示例：
 
 ```json
 {
   "mcpServers": {
     "course-wiki": {
-      "command": "node",
-      "args": ["/path/to/course-wiki-mcp.mjs", "--vault", "/path/to/Vault"]
+      "command": "npx",
+      "args": ["--yes", "--", "obsidian-course-wiki", "--vault", "/path/to/Vault"]
     }
   }
 }
@@ -176,7 +184,7 @@ claude mcp add --transport stdio course-wiki -- node /path/to/course-wiki-mcp.mj
 codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to/Vault"
 ```
 
-Windows 用户可将 **Stdio entry** 设为 `C:\Tools\course-wiki-mcp.mjs`，若 `node` 不在客户端 `PATH` 中，请在 **Node executable** 填入 `node.exe` 的完整路径。
+若在客户端 JSON 中使用本地入口，将 `command` 设为 `node`，并将 `args` 设为 `["/path/to/course-wiki-mcp.mjs", "--vault", "/path/to/Vault"]`。如果 Windows 客户端无法启动 `npx`，可将 **Stdio entry** 设为 `C:\Tools\course-wiki-mcp.mjs` 等本地路径，并在 **Node executable** 中填入 `node.exe` 的完整路径。
 
 </details>
 

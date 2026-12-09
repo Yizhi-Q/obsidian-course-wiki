@@ -1,5 +1,6 @@
 import { FuzzySuggestModal, Notice, PluginSettingTab, Setting, TFolder, type App, type SettingDefinitionEmpty, type SettingDefinitionGroup, type SettingDefinitionRender, type TextAreaComponent } from "obsidian";
 import { courseDisplayName, normalizeCourseFolders, VaultScanner } from "../core/vault-scanner.ts";
+import { coursePrefix, vaultRootId, wikiDirectory } from "../core/vault-path.ts";
 import type { LlmSettings } from "../core/llm-compiler.ts";
 import { defaultNodeCommand, defaultPort, validPort, type McpConfigSettings } from "../mcp/config.ts";
 import type CourseWikiPlugin from "./main.ts";
@@ -33,24 +34,24 @@ class CourseFolderPicker extends FuzzySuggestModal<TFolder> {
   constructor(app: App, private readonly folder: TFolder, private readonly addFolder: (path: string) => void) {
     super(app);
     this.modalEl.addClass("course-wiki-folder-picker");
-    this.setPlaceholder(folder.isRoot() ? "Find a course folder…" : `Browse ${folder.path}…`);
+    this.setPlaceholder(folder.isRoot() ? "Find a folder…" : `Browse ${folder.path}…`);
   }
 
   getItems() {
     const children = this.folder.children.filter((file): file is TFolder =>
       file instanceof TFolder && !file.name.startsWith(".") && file.path !== this.app.vault.configDir);
     children.sort((a, b) => a.name.localeCompare(b.name));
-    return this.folder.parent ? [this.folder, this.folder.parent, ...children] : children;
+    return [this.folder, ...(this.folder.parent ? [this.folder.parent] : []), ...children];
   }
 
   getItemText(item: TFolder) {
-    if (item === this.folder) return `Use this folder · ${item.path}`;
+    if (item === this.folder) return item.isRoot() ? "Use vault root" : `Use this folder · ${item.path}`;
     if (item === this.folder.parent) return "Up one folder";
     return item.name;
   }
 
   onChooseItem(item: TFolder) {
-    if (item === this.folder) this.addFolder(item.path);
+    if (item === this.folder) this.addFolder(item.isRoot() ? vaultRootId : item.path);
     else new CourseFolderPicker(this.app, item, this.addFolder).open();
   }
 }
@@ -115,7 +116,7 @@ export class WikiSettingTab extends PluginSettingTab {
           },
           {
             name: "Allow MCP writes",
-            desc: "Permit tools to write course wiki Markdown and its dependency state.",
+            desc: "Permit tools to write Wiki Markdown and its dependency state.",
             render(row) {
               row.addToggle(toggle => toggle.setValue(settings.allowMcpWrite).onChange(async value => {
                 settings.allowMcpWrite = value;
@@ -125,7 +126,7 @@ export class WikiSettingTab extends PluginSettingTab {
           },
           {
             name: "Node executable",
-            desc: "Use an absolute path if your MCP client has a different PATH.",
+            desc: "For a custom Stdio entry path, use an absolute Node.js path if your MCP client has a different PATH.",
             render(row) {
               row.addText(text => text.setValue(settings.nodeCommand).onChange(async value => {
                 settings.nodeCommand = value.trim();
@@ -135,7 +136,7 @@ export class WikiSettingTab extends PluginSettingTab {
           },
           {
             name: "Stdio entry",
-            desc: "Absolute path to dist/course-wiki-mcp.mjs after building from source.",
+            desc: "Enter npx to use the npm package when available, or enter the absolute path to a local course-wiki-mcp.mjs file.",
             render(row) {
               row.addText(text => text.setValue(settings.stdioEntry).onChange(async value => {
                 settings.stdioEntry = value.trim();
@@ -148,8 +149,8 @@ export class WikiSettingTab extends PluginSettingTab {
       {
         type: "group", heading: "Indexing",
         items: [{
-          name: "Course folders",
-          desc: "Browse folders or enter one vault-relative path per line (e.g. Courses/CS101 or Research/Papers). Apply an empty list to discover roots from top-level folders.",
+          name: "Indexed folders",
+          desc: "Browse folders or enter one vault-relative path per line. Use . for root-level notes and the top-level Wiki. Apply an empty list to discover root-level notes and top-level folders automatically.",
           render(row) {
             row.settingEl.addClass("course-wiki-folder-setting");
             const preview = row.descEl.createDiv();
@@ -162,7 +163,7 @@ export class WikiSettingTab extends PluginSettingTab {
                 const next = normalizeCourseFolders(input.split("\n").map(line => line.trim()).filter(Boolean));
                 const vault = owner.app.vault;
                 const scanner = new VaultScanner(owner.wiki.scanner.store, settings.exclusions, vault.configDir, next);
-                if (!next.length) preview.createDiv({ text: "Automatic top-level discovery" });
+                if (!next.length) preview.createDiv({ text: "Automatic discovery" });
                 const countNotes = (folder: TFolder, course: string): number => folder.children.reduce((count, file) => {
                   if (file instanceof TFolder) {
                     return scanner.courseFor(file.path + "/note.md") === course ? count + countNotes(file, course) : count;
@@ -170,11 +171,11 @@ export class WikiSettingTab extends PluginSettingTab {
                   return count + Number(scanner.indexesMarkdown(file.path) === course);
                 }, 0);
                 for (const folder of next) {
-                  const root = vault.getAbstractFileByPath(folder);
-                  if (!(root instanceof TFolder) || scanner.courseFor(folder + "/note.md") !== folder) {
-                    throw new Error(`Course folder unavailable: ${folder}`);
+                  const root = folder === vaultRootId ? vault.getRoot() : vault.getAbstractFileByPath(folder);
+                  if (!(root instanceof TFolder) || scanner.courseFor(coursePrefix(folder) + "note.md") !== folder) {
+                    throw new Error(`Indexed folder unavailable: ${folder}`);
                   }
-                  preview.createDiv({ text: `${courseDisplayName(folder)} · ${folder} · ${countNotes(root, folder)} notes · ${folder}/Wiki/` });
+                  preview.createDiv({ text: `${courseDisplayName(folder)} · ${folder} · ${countNotes(root, folder)} notes · ${wikiDirectory(folder)}/` });
                 }
                 folders = next;
               } catch (error) {
@@ -184,8 +185,8 @@ export class WikiSettingTab extends PluginSettingTab {
             let paths: TextAreaComponent;
             row.addTextArea(text => {
               paths = text;
-              text.inputEl.setAttribute("aria-label", "Vault-relative course folders");
-              text.setPlaceholder("Courses/CS101\nResearch/Papers").setValue(input).onChange(value => {
+              text.inputEl.setAttribute("aria-label", "Vault-relative indexed folders");
+              text.setPlaceholder(".\nResearch/Papers").setValue(input).onChange(value => {
                 input = value;
                 renderPreview();
               });
@@ -199,7 +200,7 @@ export class WikiSettingTab extends PluginSettingTab {
                 renderPreview();
               }).open();
             }));
-            row.addButton(button => button.setButtonText("Apply course folders").onClick(async () => {
+            row.addButton(button => button.setButtonText("Apply indexed folders").onClick(async () => {
               renderPreview();
               if (!folders) return;
               settings.courseFolders = folders;
@@ -242,7 +243,7 @@ export class WikiSettingTab extends PluginSettingTab {
           },
           {
             name: "API key",
-            desc: "Stored in this device's Course Wiki plugin settings.",
+            desc: "Stored in this device's Evidence Wiki MCP plugin settings.",
             render(row) {
               row.addText(text => {
                 text.inputEl.type = "password";

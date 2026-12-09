@@ -4,7 +4,7 @@ import { SearchEngine, tagKey, type CitedSource, type SearchInput } from "./sear
 import { scanChanges, pageDependencies, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
 import { LinkIndex, WikiManager, type Citation, type NativeLinks, type WriteOptions } from "./wiki-manager.ts";
 import { normalize } from "./markdown-parser.ts";
-import { basename, relativeLink } from "./vault-path.ts";
+import { basename, relativeLink, wikiDirectory } from "./vault-path.ts";
 
 export class CourseWiki {
   readonly scanner: VaultScanner;
@@ -83,7 +83,7 @@ export class CourseWiki {
 
   refreshCitationState(course?: string) {
     const courses = course ? this.courseIds().filter(id => id === course) : this.courseIds();
-    return this.refreshPaths(courses.map(id => ({ path: `${id}/Wiki/${stateName}` })));
+    return this.refreshPaths(courses.map(id => ({ path: `${wikiDirectory(id)}/${stateName}` })));
   }
 
   refreshPaths(changes: VaultChange[]) {
@@ -221,7 +221,7 @@ export class CourseWiki {
     return this.enqueue(async () => {
       if (!this.lastScan) await this.scan();
       const result = await this.writer.writePage(this.findCourse(course), relativePath, content, citations, expectedPageHash, options);
-      await this.update([{ path: result.path }, { path: `${course}/Wiki/${stateName}` }]);
+      await this.update([{ path: result.path }, { path: `${wikiDirectory(course)}/${stateName}` }]);
       return result;
     });
   }

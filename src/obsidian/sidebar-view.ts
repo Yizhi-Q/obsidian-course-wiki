@@ -1,7 +1,7 @@
 import { ItemView, setIcon, type WorkspaceLeaf } from "obsidian";
 import { mobileMcpNotice } from "./settings.ts";
-import { basename } from "../core/vault-path.ts";
-import { indexTitle } from "../core/vault-scanner.ts";
+import { basename, wikiDirectory } from "../core/vault-path.ts";
+import { courseDisplayName, indexTitle } from "../core/vault-scanner.ts";
 import type CourseWikiPlugin from "./main.ts";
 import { compilerReady } from "../core/llm-compiler.ts";
 import type { CourseWiki } from "../core/course-wiki.ts";
@@ -134,7 +134,7 @@ export class Sidebar extends ItemView {
     addTab("search", "Search", "search");
     const noteTabBtn = addTab("note", "This note", "file-text");
     this.noteTabBadge = noteTabBtn.createSpan({ cls: "course-wiki-tab-dot is-hidden", attr: { "aria-hidden": "true" } });
-    const coursesTabBtn = addTab("courses", "Courses", "graduation-cap");
+    const coursesTabBtn = addTab("courses", "Folders", "folder");
     this.coursesTabBadge = coursesTabBtn.createSpan({ cls: "course-wiki-tab-count is-hidden" });
 
     const searchPanel = root.createDiv({ cls: "course-wiki-tabpanel", attr: { role: "tabpanel" } });
@@ -142,7 +142,7 @@ export class Sidebar extends ItemView {
     const inputWrap = search.createDiv({ cls: "course-wiki-search-wrap" });
     const searchGlyph = inputWrap.createSpan({ cls: "course-wiki-search-glyph", attr: { "aria-hidden": "true" } });
     setIcon(searchGlyph, "search");
-    this.searchInput = inputWrap.createEl("input", { type: "search", placeholder: "Search notes, formulas, tables…", attr: { "aria-label": "Search course notes" } });
+    this.searchInput = inputWrap.createEl("input", { type: "search", placeholder: "Search notes, formulas, tables…", attr: { "aria-label": "Search indexed notes" } });
     this.searchClear = inputWrap.createEl("button", {
       cls: "course-wiki-clear-btn is-hidden",
       attr: { type: "button", "aria-label": "Clear search" },
@@ -157,7 +157,7 @@ export class Sidebar extends ItemView {
     }, { signal: this.events.signal });
 
     const filters = search.createDiv({ cls: "course-wiki-filter-grid" });
-    this.searchCourse = filters.createEl("select", { cls: "course-wiki-filter-full", attr: { "aria-label": "Search course" } });
+    this.searchCourse = filters.createEl("select", { cls: "course-wiki-filter-full", attr: { "aria-label": "Search folder" } });
     this.searchScope = filters.createEl("select", { attr: { "aria-label": "Search scope" } });
     for (const label of ["All notes", "Wiki", "Lecture", "Quiz", "Lab", "Revision", "Table"]) {
       this.searchScope.createEl("option", { value: label === "All notes" ? "" : label.toLowerCase(), text: label });
@@ -251,7 +251,7 @@ export class Sidebar extends ItemView {
     if (!text) { this.configKind = undefined; return; }
     this.configKind = kind;
     if (kind === "stdio" && missingStdioEntry(this.owner.settings.stdioEntry)) {
-      panel.createEl("p", { cls: "course-wiki-muted", text: "Build with npm ci && npm run build, then set Stdio entry to the full path of dist/course-wiki-mcp.mjs in Evidence Wiki MCP settings." });
+      panel.createEl("p", { cls: "course-wiki-muted", text: "Set Stdio entry to npx for the npm package when available, or enter the full path to a local course-wiki-mcp.mjs file." });
     }
     const header = panel.createDiv({ cls: "course-wiki-config-hint" });
     header.createSpan({ text: "Selected below — press Ctrl+C or Cmd+C to copy." });
@@ -319,8 +319,8 @@ export class Sidebar extends ItemView {
     if (!info) {
       this.noteTabBadge?.toggleClass("is-hidden", true);
       const empty = this.context.createDiv({ cls: "course-wiki-empty" });
-      empty.createDiv({ cls: "course-wiki-empty-title", text: "No active course note" });
-      empty.createDiv({ cls: "course-wiki-muted", text: "Open a note inside an indexed course folder to inspect its citations, coverage, and tables." });
+      empty.createDiv({ cls: "course-wiki-empty-title", text: "No active indexed note" });
+      empty.createDiv({ cls: "course-wiki-muted", text: "Open an indexed note to inspect its citations, coverage, and tables." });
       return;
     }
     const card = this.context.createDiv({ cls: "course-wiki-panel course-wiki-note" });
@@ -338,7 +338,7 @@ export class Sidebar extends ItemView {
       this.contextGroups.set(label, details);
       return details.createEl("ul", { cls: "course-wiki-list" });
     };
-    if (info.stateError) card.createEl("p", { cls: "course-wiki-alert", text: "Citation state is unavailable. Check the course health report." });
+    if (info.stateError) card.createEl("p", { cls: "course-wiki-alert", text: "Citation state is unavailable. Check the folder health report." });
     if (info.role === "wiki") {
       if (!info.sources.length && !info.stateError) card.createEl("p", { cls: "course-wiki-muted", text: "No registered sources" });
       if (info.sources.length) {
@@ -405,8 +405,8 @@ export class Sidebar extends ItemView {
     const wiki = this.owner.wiki;
     const active = this.owner.activeCourse();
     this.searchCourse.empty();
-    this.searchCourse.createEl("option", { value: "active", text: active ? `Active course · ${wiki.findCourse(active).display_name}` : "Follow active course" });
-    this.searchCourse.createEl("option", { value: "all", text: "All courses" });
+    this.searchCourse.createEl("option", { value: "active", text: active ? `Active folder · ${wiki.findCourse(active).display_name}` : "Follow active folder" });
+    this.searchCourse.createEl("option", { value: "all", text: "All folders" });
     const ids = wiki.courseIds();
     for (const id of ids) this.searchCourse.createEl("option", { value: `course:${id}`, text: wiki.findCourse(id).display_name });
     if (this.courseSelection.startsWith("course:") && !ids.includes(this.courseSelection.slice(7))) this.courseSelection = "active";
@@ -456,7 +456,7 @@ export class Sidebar extends ItemView {
         link.addClass("course-wiki-hit");
         link.createSpan({
           cls: "course-wiki-hit-meta",
-          text: `${hit.course} · ${hit.role} · line ${hit.line_start}${hit.heading ? ` · ${hit.heading}` : ""}${hit.freshness === "stale" ? " · stale" : ""}`,
+          text: `${courseDisplayName(hit.course)} · ${hit.role} · line ${hit.line_start}${hit.heading ? ` · ${hit.heading}` : ""}${hit.freshness === "stale" ? " · stale" : ""}`,
         });
         this.highlight(link.createSpan({ cls: "course-wiki-excerpt" }), hit);
         for (const source of hit.cited_sources ?? []) {
@@ -541,8 +541,8 @@ export class Sidebar extends ItemView {
       this.courses.empty();
       if (!health.length) {
         const empty = this.courses.createDiv({ cls: "course-wiki-empty" });
-        empty.createEl("p", { text: "No courses indexed" });
-        this.button(empty, "Configure course folders", async () => { this.owner.openSettings(); }).addClass("mod-cta");
+        empty.createEl("p", { text: "No folders indexed" });
+        this.button(empty, "Configure indexed folders", async () => { this.owner.openSettings(); }).addClass("mod-cta");
       }
       for (const item of health) {
         const card = this.courses.createDiv({ cls: "course-wiki-panel course-wiki-course-card" });
@@ -598,7 +598,7 @@ export class Sidebar extends ItemView {
               attr: { readonly: "true", rows: "4", "aria-label": `First-compile prompt for ${item.display_name}` },
             });
             const indexFile = `${indexTitle(item.course)}.md`;
-            area.value = `Using the course-wiki MCP tools, compile the source notes in ${JSON.stringify(item.course)} into ${item.course}/Wiki/. Start with wiki_scan_changes, read source notes and complete tables with wiki_read_evidence/wiki_read_table, create ${JSON.stringify(indexFile)} linking concept pages with registered cited_sources, then run wiki_verify.`;
+            area.value = `Using the course-wiki MCP tools, compile the source notes in ${JSON.stringify(item.course)} into ${wikiDirectory(item.course)}/. Start with wiki_scan_changes, read source notes and complete tables with wiki_read_evidence/wiki_read_table, create ${JSON.stringify(indexFile)} linking concept pages with registered cited_sources, then run wiki_verify.`;
             area.focus();
             area.select();
             return Promise.resolve();

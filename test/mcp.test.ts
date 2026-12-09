@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { timingSafeEqual } from "node:crypto";
 import { createServer, request } from "node:http";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { cp, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
@@ -18,7 +19,7 @@ import { hash } from "../src/core/bytes.ts";
 import { HttpMcp, type HttpRuntime } from "../src/mcp/http.ts";
 import { bridgeRoot, pathHeader } from "../src/mcp/config.ts";
 import { Protocol } from "../src/mcp/protocol.ts";
-import { fixture, lecture } from "./fixture.ts";
+import { emptyVault, fixture, lecture } from "./fixture.ts";
 
 const runtime: HttpRuntime = {
   timingSafeEqual,
@@ -191,7 +192,7 @@ void test("stdio discovers configured plugin port, uses plugin exclusions and re
   await headless.client.connect(headless.transport);
   const courses = await headless.client.callTool({ name: "wiki_list_courses" });
   const { items } = courses.structuredContent as { items: { course: string; notes: number }[] };
-  assert.deepEqual(items.map(({ course, notes }) => ({ course, notes })), [{ course: "DEMO101", notes: 7 }, { course: "DEMO202", notes: 1 }]);
+  assert.deepEqual(items.map(({ course, notes }) => ({ course, notes })), [{ course: ".", notes: 1 }, { course: "DEMO101", notes: 7 }, { course: "DEMO202", notes: 1 }]);
   assert.equal((await writePage(headless.client, "../Outside.md")).isError, true);
   assert.equal((await writePage(headless.client)).isError, undefined);
 });
@@ -495,4 +496,74 @@ void test("MCP outputSchema is gated by negotiated protocol version and validate
   await checkCall("wiki_related", { path: lecture });
   await checkCall("wiki_write_page", { course: "DEMO101", relative_path: "Check.md", content: "# Check", expected_page_hash: null, cited_sources: [lecture] });
   await checkCall("wiki_verify", { course: "DEMO101" });
+});
+
+void test("headless stdio accepts --course . for root evidence, tables, links and Wiki writes", async t => {
+  const vault = await emptyVault();
+  t.after(vault.close);
+  await vault.write("Inbox.md", "# Research\n[[Notes]]\n\n| Method | Result |\n| --- | --- |\n| Ablation | 42 |");
+  await vault.write("Notes.md", "# Notes\nFollow-up");
+  await vault.write("ML-101/Lecture 1.md", "# Lecture\nAblation");
+  const { client, transport } = startStdio(t, vault.root, ["--standalone", "--course", ".", "--allow-write"]);
+  await client.connect(transport);
+  const call = async <T>(name: string, args?: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent as T;
+  };
+  const roots = await call<{ items: { course: string }[] }>("wiki_list_courses");
+  assert.deepEqual(roots.items.map(item => item.course), ["."]);
+  const hits = await call<{ items: { path: string; evidence_id: string }[] }>("wiki_search", { course: ".", query: "Ablation", role: "table" });
+  assert.deepEqual(hits.items.map(item => item.path), ["Inbox.md"]);
+  assert.equal((await call<{ freshness: string }>("wiki_read_evidence", { evidence_id: hits.items[0].evidence_id })).freshness, "current");
+  assert.deepEqual((await call<{ rows: string[][] }>("wiki_read_table", { path: "Inbox.md", table_index: 1 })).rows, [["Ablation", "42"]]);
+  assert.equal((await call<{ outgoing: { path: string }[] }>("wiki_related", { path: "Inbox.md" })).outgoing[0].path, "Notes.md");
+  assert.deepEqual((await call<{ added: string[] }>("wiki_scan_changes", { course: "." })).added, ["Inbox.md", "Notes.md"]);
+  const page = await call<{ path: string; content_hash: string }>("wiki_write_page", {
+    course: ".", relative_path: "00 - Vault Wiki Index.md", content: "# Index", cited_sources: ["Inbox.md"], expected_page_hash: null,
+  });
+  await call("wiki_write_page", {
+    course: ".", relative_path: "00 - Vault Wiki Index.md", content: "[[Notes]]", cited_sources: ["Notes.md"],
+    expected_page_hash: page.content_hash, section_id: "notes",
+  });
+  const report = await call<{ index_path: string; verified_sources: string[] }>("wiki_verify", { course: "." });
+  assert.equal(report.index_path, page.path);
+  assert.deepEqual(report.verified_sources, ["Inbox.md", "Notes.md"]);
+});
+
+void test("packed npm CLI runs the demo vault from a clean installation", { timeout: 60_000 }, async t => {
+  const temp = await emptyVault();
+  t.after(temp.close);
+  const npm = process.env.npm_execpath;
+  assert.ok(npm, "Run the package smoke test via npm test");
+  const project = fileURLToPath(new URL("../", import.meta.url));
+  const runNpm = (cwd: string, args: string[], input?: string) => {
+    const result = spawnSync(process.execPath, [npm, ...args], { cwd, input, encoding: "utf8", timeout: 15_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const packs = JSON.parse(runNpm(project, ["pack", "--ignore-scripts", "--offline", "--json", "--pack-destination", temp.root])) as
+    { filename: string; files: { path: string }[] }[];
+  assert.equal(packs.length, 1);
+  const [pack] = packs;
+  assert.deepEqual(pack.files.map(file => file.path).filter(path => path !== "README.zh-CN.md").sort(), ["LICENSE", "NOTICE", "README.md", "dist/course-wiki-mcp.mjs", "package.json"]);
+
+  await cp(join(project, "examples", "demo-vault"), join(temp.root, "Demo Vault"), { recursive: true });
+  runNpm(temp.root, ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", join(temp.root, pack.filename)]);
+  const installed = join(temp.root, "node_modules", "obsidian-course-wiki", "dist", "course-wiki-mcp.mjs");
+  assert.ok((await readFile(installed, "utf8")).startsWith("#!/usr/bin/env node\n"));
+  if (process.platform !== "win32") assert.ok((await stat(installed)).mode & 0o111);
+  const requests = [
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: identity } },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+    { id: 3, method: "tools/call", params: { name: "wiki_search", arguments: { query: "gradient" } } },
+  ].map(message => JSON.stringify({ jsonrpc: "2.0", ...message })).join("\n") + "\n";
+  const output = runNpm(temp.root, ["exec", "--offline", "--", "obsidian-course-wiki", "--vault", "Demo Vault", "--standalone"], requests);
+  const replies = output.trim().split(/\r?\n/).map(line => JSON.parse(line) as { id: number; result: unknown });
+  assert.deepEqual(replies.map(reply => reply.id), [1, 2, 3]);
+  assert.equal((replies[0].result as { serverInfo: { name: string } }).serverInfo.name, "course-wiki");
+  assert.ok((replies[1].result as { tools: { name: string }[] }).tools.some(tool => tool.name === "wiki_search"));
+  assert.ok((replies[2].result as { structuredContent: { items: unknown[] } }).structuredContent.items.length);
 });

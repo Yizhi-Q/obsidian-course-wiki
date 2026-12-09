@@ -1,7 +1,7 @@
 import { assertPageVersion, pageVersion } from "./page-version.ts";
 import { decode, encode, exceedsCharacterLimit, hash } from "./bytes.ts";
 import { normalize, normalizeWikiLinkPaths, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
-import { basename, relativeLink, relativePath, safeParts, vaultPath, windowsSegment } from "./vault-path.ts";
+import { basename, relativeLink, relativePath, safeParts, vaultPath, vaultRootId, wikiDirectory, windowsSegment } from "./vault-path.ts";
 import { indexTitle, isSource, removedSourceMarker, pageChanges, pageDependencies, stalePages, stateName, validSectionId, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
 import type { StagedWrite } from "./vault-store.ts";
 
@@ -116,7 +116,7 @@ export class WikiManager {
     if (id === undefined && options?.section_title !== undefined) throw new Error("section_title requires section_id");
     const nextContent = options?.preserveContent ? content : normalizeWikiLinkPaths(content);
     const store = this.scanner.store;
-    const wiki = `${course.course}/Wiki`;
+    const wiki = wikiDirectory(course.course);
     const path = `${wiki}/${relativePath}`;
     if (this.scanner.courseFor(path) !== course.course) throw new Error("Wiki path is outside this course");
     const parent = path.slice(0, path.lastIndexOf("/"));
@@ -193,7 +193,7 @@ export class WikiManager {
       };
       if (relativePath === "Coverage.md") {
         for (const stored of Object.keys(state.pages)) {
-          if (stored !== path && stored.startsWith(course.course + "/Wiki/") && !(await this.scanner.existingFile(stored))) delete state.pages[stored];
+          if (stored !== path && stored.startsWith(wiki + "/") && !(await this.scanner.existingFile(stored))) delete state.pages[stored];
         }
         // Only a Coverage checkpoint retires deletions whose dependent pages have been repaired.
         for (const deleted of Object.keys(state.sources).filter(source => !sources.has(source))) {
@@ -240,11 +240,12 @@ export class WikiManager {
   }
 
   async ensureCourseMapLink(course: Course) {
+    if (course.course === vaultRootId) throw new Error("Existing Course Map not found");
     const mapNames = [indexTitle(course.course).replace(" Wiki Index", " Course Map") + ".md", `00 - ${basename(course.course)} Course Map.md`];
     const map = course.notes.find(note => mapNames.some(name => note.path === `${course.course}/${name}`));
     if (!map) throw new Error("Existing Course Map not found");
     const title = indexTitle(course.course);
-    const target = `${course.course}/Wiki/${title}`;
+    const target = `${wikiDirectory(course.course)}/${title}`;
     const buffer = await this.scanner.readFile(map.path);
     if (!buffer) throw new Error("Course Map disappeared");
     const text = decode(buffer);
@@ -380,10 +381,11 @@ export class LinkIndex {
     let note = native ? this.paths.get(normalize(native)) : undefined;
     let path: string | undefined = native ? relativePath(native) : undefined;
     if (!path) {
-      note = !target ? source : this.paths.get(normalize(relative)) ?? this.paths.get(normalize(direct));
+      note = !target ? source : this.paths.get(normalize(relative));
       if (!note && !withoutExt.includes("/")) {
         note = candidates.find(item => item.course === source.course) ?? candidates[0];
       }
+      note ??= this.paths.get(normalize(direct));
       if (!note && withoutExt.includes("/") && !withoutExt.startsWith(".")) {
         note = [...this.paths.values()].find(item => normalize(item.path).endsWith("/" + normalize(direct)));
       }
@@ -411,7 +413,7 @@ export class LinkIndex {
       });
       const matches = (await this.available).get(normalize(basename(withoutExt))) ?? [];
       const filtered = target.includes("/") ? matches.filter(item => normalize(item.replace(/\.md$/i, "")).endsWith("/" + normalize(withoutExt))) : matches;
-      path = filtered.find(item => item.startsWith(source.course + "/")) ?? filtered[0];
+      path = filtered.find(item => this.scanner.courseFor(item) === source.course) ?? filtered[0];
     }
     let parsed = note?.parsed;
     if (path && !parsed && (link.heading || link.block) && /\.md$/i.test(path)) {
@@ -469,7 +471,7 @@ export class LinkIndex {
   private async runVerify(course: Course, collectGraph: boolean) {
     const wiki = course.notes.filter(note => note.role === "wiki");
     const outgoing = new Map(await Promise.all(wiki.map(async note => [note.path, await this.outgoing(note)] as const)));
-    const prefix = `${course.course}/Wiki/`;
+    const prefix = `${wikiDirectory(course.course)}/`;
     const coverage = `${prefix}Coverage.md`;
     const index = wiki.find(note => note.path === `${prefix}${indexTitle(course.course)}.md`);
     const concepts = wiki.filter(note => note !== index && note.path !== coverage && !note.parsed.lines.includes(removedSourceMarker));

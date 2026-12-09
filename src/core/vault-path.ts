@@ -19,8 +19,14 @@ export function safeParts(path: string) {
 
 export const relativePath = (path: string) => safeParts(path).join("/");
 
+export const vaultRootId = ".";
+export const coursePrefix = (course: string) => course === vaultRootId ? "" : `${course}/`;
+export const wikiDirectory = (course: string) => `${coursePrefix(course)}Wiki`;
+export const rootWikiDirectory = wikiDirectory(vaultRootId);
+
 export function relativeLink(source: string, target: string) {
-  const parts = dirname(source).split("/");
+  const parent = dirname(source);
+  const parts = parent ? parent.split("/") : [];
   for (const part of target.split("/")) {
     if (!part || part === ".") continue;
     if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
