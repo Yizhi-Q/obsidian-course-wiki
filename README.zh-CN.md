@@ -10,7 +10,7 @@
 
 [English](README.md) | 简体中文
 
-**Evidence Wiki MCP** *（原名 Course Wiki，插件 ID 保持 `course-wiki`）* 在 Obsidian 本地索引你的课程笔记、科研资料或技术文档，提供**精确到物理行号的证据核验**与**完整 Markdown 表格读取**，在原文改动时自动标出过期 Wiki 摘要，并通过 **Model Context Protocol（MCP）** 无缝接入 **Claude Code**、**Cursor**、**Codex**、**Google Antigravity**、**T3 Code** 与 **Claude Desktop**。
+**Evidence Wiki MCP** *（原名 Course Wiki，插件 ID 保持 `course-wiki`）* 在 Obsidian 本地索引**任意 Markdown 笔记库**（根目录扁平笔记、个人知识库、科研资料、技术文档或课程笔记），提供**精确到物理行号的证据核验**与**完整 Markdown 表格读取**，在原文改动时自动标出过期 Wiki 摘要，并通过 **Model Context Protocol（MCP）** 无缝接入 **Claude Code**、**Cursor**、**Codex**、**Google Antigravity**、**T3 Code** 与 **Claude Desktop**。
 
 ![Evidence Wiki MCP 在 Obsidian 中演示 AdamW 搜索、整表跳转、过期引用和实时 MCP 调用](docs/assets/demo-workbench.gif)
 

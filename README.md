@@ -11,7 +11,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes Markdown folders in Obsidian — courses, research libraries, or technical docs — verifies exact line-level citations and complete Markdown tables, flags stale wiki summaries automatically when source notes change, and exposes the same local index over **Model Context Protocol (MCP)** to **Claude Code**, **Cursor**, **Codex**, **Google Antigravity**, **T3 Code**, and **Claude Desktop**.
+**Evidence Wiki MCP** *(formerly Course Wiki, plugin ID `course-wiki`)* indexes any Markdown vault in Obsidian — flat root notes, personal knowledge bases, research libraries, technical docs, or courses — verifies exact line-level citations and complete Markdown tables, flags stale wiki summaries automatically when source notes change, and exposes the same local index over **Model Context Protocol (MCP)** to **Claude Code**, **Cursor**, **Codex**, **Google Antigravity**, **T3 Code**, and **Claude Desktop**.
 
 ![Evidence Wiki MCP in Obsidian showing an AdamW search, a full-table jump, a stale citation, and live MCP activity](docs/assets/demo-workbench.gif)
 
