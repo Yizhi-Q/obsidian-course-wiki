@@ -1,6 +1,7 @@
 import { Editor, FileSystemAdapter, MarkdownView, Notice, parseLinktext, Platform, Plugin, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
 import { CourseWiki } from "../core/course-wiki.ts";
 import { compilerReady, compilerSetupIssues, LlmCompiler } from "../core/llm-compiler.ts";
+import type { StoredScope } from "../core/citation-scope.ts";
 import type { CitationLocation, SearchInput } from "../core/search-engine.ts";
 import { hash } from "../core/bytes.ts";
 import { courseDisplayName, type VaultChange } from "../core/vault-scanner.ts";
@@ -352,7 +353,7 @@ export default class CourseWikiPlugin extends Plugin {
     return testMcp(mcpUrl, vaultHash, runtime.probeRequest(mcpUrl, this.settings.token));
   }
 
-  async jump(path: string, location: CitationLocation, search?: SearchInput) {
+  async jump(path: string, location: CitationLocation, search?: SearchInput, storedScope?: StoredScope) {
     const wiki = this.wiki;
     const current = await wiki.scanner.readFile(path);
     if (!current) { new Notice("Source note has moved or been deleted"); return; }
@@ -360,15 +361,32 @@ export default class CourseWikiPlugin extends Plugin {
       const affected = await wiki.refreshPaths([{ path }]);
       if (wiki !== this.wiki) { new Notice("Indexing settings changed. Search again."); return; }
       this.updateSidebars(affected);
-      if (!search && location.table_index !== undefined) {
-        new Notice("The note changed. Choose a table from the refreshed list.");
-        return;
+      if (storedScope) {
+        const resolved = wiki.resolveScopedLocation(path, storedScope);
+        if (resolved.location) {
+          location = resolved.location;
+          new Notice("Source changed. Opened the updated citation target.");
+        } else {
+          new Notice(resolved.reason === "anchor_ambiguous"
+            ? "Source changed and the cited heading or table is now ambiguous. Refresh and choose the target manually."
+            : "Source changed and the cited heading or table is no longer present. Refresh and update the citation.");
+          return;
+        }
+      } else {
+        if (!search && location.table_index !== undefined) {
+          new Notice("The note changed. Choose a table from the refreshed list.");
+          return;
+        }
+        if (!search && location.heading && !location.block && wiki.hasDuplicateHeading(path, location.heading)) {
+          new Notice("The note changed and the heading is ambiguous. Refresh and choose the target manually.");
+          return;
+        }
+        const hits = search ? wiki.search({ ...search, path, limit: 100 }) : undefined;
+        const next = hits ? hits.find(hit => hit.heading === location.heading) ?? hits[0] : wiki.sourceLocation(path, location.heading, location.block);
+        if (!next) { new Notice("The note changed and the match is no longer available. Search again."); return; }
+        location = next;
+        new Notice("Source changed. Opened the latest indexed location.");
       }
-      const hits = search ? wiki.search({ ...search, path, limit: 100 }) : undefined;
-      const next = hits ? hits.find(hit => hit.heading === location.heading) ?? hits[0] : wiki.sourceLocation(path, location.heading, location.block);
-      if (!next) { new Notice("The note changed and the match is no longer available. Search again."); return; }
-      location = next;
-      new Notice("Source changed. Opened the latest indexed location.");
     }
     await this.openNote(path, location.line_start, location.line_end);
   }

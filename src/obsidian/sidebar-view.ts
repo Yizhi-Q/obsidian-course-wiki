@@ -5,7 +5,7 @@ import { courseDisplayName, indexTitle } from "../core/vault-scanner.ts";
 import type CourseWikiPlugin from "./main.ts";
 import { compilerReady, compilerSetupIssues } from "../core/llm-compiler.ts";
 import type { CourseWiki } from "../core/course-wiki.ts";
-import type { SearchHit, SearchInput } from "../core/search-engine.ts";
+import type { CitedSource, SearchHit, SearchInput } from "../core/search-engine.ts";
 import { missingStdioEntry } from "../mcp/config.ts";
 import { errorMessage } from "../mcp/protocol.ts";
 
@@ -19,6 +19,29 @@ function statusTone(status: string) {
   if (status === "missing" || status === "broken") return "is-danger";
   if (status === "linked") return "is-info";
   return "is-muted";
+}
+
+function citationStatusText(source: CitedSource, mode: "search" | "note") {
+  if (source.status === "missing") return "missing";
+  if (source.status === "stale") {
+    if (source.reason === "anchor_missing") return source.scope === "table" ? "table not found — re-select source" : "heading not found — re-select source";
+    if (source.reason === "anchor_ambiguous") return source.scope === "table" ? "ambiguous table — re-select source" : "ambiguous heading — re-select source";
+    return mode === "search" ? "Open current source (changed)" : "stale";
+  }
+  return "current";
+}
+
+function formatCitationLabel(source: CitedSource, mode: "search" | "note") {
+  const name = mode === "search" ? basename(source.path) : source.path;
+  const status = citationStatusText(source, mode);
+  if (!source.scope) return `${name} · ${status}`;
+  const location = source.location ?? source.latest;
+  const parts = [name];
+  if (location?.heading) parts.push(location.heading);
+  if (source.scope === "table") parts.push(location?.table_index ? `Table ${location.table_index}` : "Table");
+  else if (!location?.heading) parts.push("Heading");
+  parts.push(status);
+  return parts.join(" · ");
 }
 
 export class Sidebar extends ItemView {
@@ -346,10 +369,11 @@ export class Sidebar extends ItemView {
         const list = group("Registered sources", info.sources.length);
         for (const source of info.sources) {
           const row = list.createEl("li");
-          const label = `${source.path} · ${source.status}`;
+          const label = formatCitationLabel(source, "note");
           const location = source.location ?? source.latest;
           if (location) {
-            const btn = this.button(row, label, () => this.owner.jump(source.path, location));
+            const scope = this.owner.wiki.scopeForCitation(source);
+            const btn = this.button(row, label, () => this.owner.jump(source.path, location, undefined, scope));
             btn.addClass("course-wiki-list-row");
             btn.addClass(statusTone(source.status));
             btn.title = source.path;
@@ -357,6 +381,7 @@ export class Sidebar extends ItemView {
             row.setText(label);
             row.addClass("course-wiki-list-static");
             row.addClass(statusTone(source.status));
+            row.title = source.path;
           }
         }
       }
@@ -460,15 +485,17 @@ export class Sidebar extends ItemView {
         });
         this.highlight(link.createSpan({ cls: "course-wiki-excerpt" }), hit);
         for (const source of hit.cited_sources ?? []) {
-          const label = `${basename(source.path)} · ${source.status === "stale" ? "Open current source (changed)" : source.status}`;
+          const label = formatCitationLabel(source, "search");
           const location = source.location ?? source.latest;
           if (location) {
-            const btn = this.button(item, label, () => this.owner.jump(source.path, location));
+            const scope = this.owner.wiki.scopeForCitation(source);
+            const btn = this.button(item, label, () => this.owner.jump(source.path, location, undefined, scope));
             btn.addClass("course-wiki-source");
             btn.addClass(statusTone(source.status));
             btn.title = source.path;
           } else {
-            item.createDiv({ cls: `course-wiki-source-static ${statusTone(source.status)}`, text: label });
+            const el = item.createDiv({ cls: `course-wiki-source-static ${statusTone(source.status)}`, text: label });
+            el.title = source.path;
           }
         }
       }

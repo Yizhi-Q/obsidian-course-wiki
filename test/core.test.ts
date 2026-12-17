@@ -5,6 +5,8 @@ import { link, lstat, mkdir, readFile, rename, rm, symlink, unlink } from "node:
 import { join } from "node:path";
 import { test } from "node:test";
 import { NodeVaultStore } from "../cli/vault-store.mts";
+import { scopeIndex } from "../src/core/citation-scope.ts";
+import type { Citation } from "../src/core/wiki-manager.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { defaultGraphFilter, projectEvidenceGraph, traceBlastRadius } from "../src/core/evidence-graph.ts";
 import type { VaultStore } from "../src/core/vault-store.ts";
@@ -978,4 +980,352 @@ void test("automatic and explicit roots assign mixed vault notes exactly once th
   await unlink(join(vault.root, "Inbox.md"));
   await wiki.refreshPaths([{ path: "Inbox.md", removed: true }]);
   assert.deepEqual(wiki.courseIds(), ["ML-101", "Other"]);
+});
+
+const preciseCourse = "PRECISE";
+const precisePath = "PRECISE/Lecture.md";
+const preciseState = "PRECISE/Wiki/.wiki_state.json";
+const preciseText = [
+  "# First", "alpha  $A^2$", "", "# Second", "beta XYZ", "",
+  "| Model | Score |", "|---|---|", "| A | 17 |", "",
+  "| Item | Mass |", "|---|---|", "| B | 23 |", "",
+  "# Appendix", "unrelated detail", "",
+].join("\n");
+
+async function preciseCitation(wiki: CourseWiki, kind: "heading" | "table", target: number): Promise<Citation> {
+  const result = kind === "heading"
+    ? await wiki.reader.read({ path: precisePath, line_start: target, line_end: target })
+    : await wiki.reader.table({ path: precisePath, table_index: target });
+  assert.ok("evidence_id" in result && result.evidence_id);
+  return { evidence_id: result.evidence_id, scope: kind };
+}
+
+function preciseResult(wiki: CourseWiki, query: string) {
+  const [hit] = wiki.search({ course: preciseCourse, query, role: "wiki", mode: "exact" });
+  assert.ok(hit?.cited_sources?.length, query);
+  assert.deepEqual(wiki.noteContext(hit.path)?.sources, hit.cited_sources);
+  return hit.cited_sources;
+}
+
+void test("legacy v1 state is read without migration and still tracks whole-file changes", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  const page = "PRECISE/Wiki/Legacy.md";
+  const md = "# Legacy citation";
+  const raw = JSON.stringify({ version: 1, sources: { [precisePath]: hash(preciseText) },
+    pages: { [page]: { hash: hash(md), sources: { [precisePath]: hash(preciseText) } } } });
+  await data.write(precisePath, preciseText);
+  await data.write(page, md);
+  await data.write(preciseState, raw);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  assert.equal(await readFile(join(data.root, preciseState), "utf8"), raw);
+  assert.equal(preciseResult(wiki, md)[0].status, "current");
+  await data.write(precisePath, preciseText.replace("unrelated detail", "edited appendix"));
+  await wiki.refresh();
+  assert.deepEqual(wiki.changes(preciseCourse).source_changed, [page]);
+  assert.equal(preciseResult(wiki, md)[0].status, "stale");
+  await wiki.writePage(preciseCourse, "Legacy.md", md, [precisePath]);
+  assert.equal(preciseResult(wiki, md)[0].status, "current");
+  const state = await wiki.scanner.readState(preciseCourse);
+  assert.equal(state.version, 1);
+  assert.equal(state.pages[page].source_scopes, undefined);
+});
+
+void test("four precise ranges track independent edits, relocate physical lines and table indices, and ignore EOL changes", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  await data.write(precisePath, preciseText);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const cites = [
+    await preciseCitation(wiki, "heading", 2),
+    await preciseCitation(wiki, "heading", 5),
+    await preciseCitation(wiki, "table", 1),
+    await preciseCitation(wiki, "table", 2),
+  ];
+  const labels = ["ProofAlpha", "ProofBeta", "ProofScore", "ProofMass"];
+  for (const [i, cite] of cites.entries()) {
+    await wiki.writePage(preciseCourse, labels[i] + ".md", "# " + labels[i], [cite], null);
+  }
+  const previous = labels.map(label => preciseResult(wiki, label)[0].location!);
+  const unused = preciseText.replace("unrelated detail", "unrelated revised appendix");
+  await data.write(precisePath, unused);
+  await wiki.refresh();
+  assert.deepEqual(wiki.changes(preciseCourse).modified, [precisePath]);
+  assert.deepEqual(wiki.changes(preciseCourse).source_changed, []);
+
+  const prefix = "| Summary | Count |\n|---|---|\n| New | 1 |\n\nintro line\n\n";
+  const relocated = prefix + unused;
+  await data.write(precisePath, relocated.replaceAll("\n", "\r\n"));
+  await wiki.refresh();
+  for (const [i, label] of labels.entries()) {
+    const item = preciseResult(wiki, label)[0];
+    assert.equal(item.status, "current");
+    assert.equal(item.location?.line_start, previous[i].line_start + 6);
+    assert.equal(item.location?.line_end, previous[i].line_end + 6);
+    assert.equal(item.location?.table_index, i < 2 ? undefined : i);
+    assert.notEqual(item.location?.evidence_id, previous[i].evidence_id);
+    const reread = item.scope === "table"
+      ? await wiki.reader.table({ evidence_id: item.location.evidence_id })
+      : await wiki.reader.read({ evidence_id: item.location.evidence_id });
+    assert.equal(reread.freshness, "current");
+  }
+
+  const withBlankSeparator = relocated.replace("# Second", "   \n# Second");
+  await data.write(precisePath, withBlankSeparator);
+  await wiki.refresh();
+  assert.deepEqual(wiki.changes(preciseCourse).source_changed, []);
+  for (const [changed, expected] of [
+    [withBlankSeparator.replace("alpha  $A^2$", "alpha $A^3$"), [0]],
+    [withBlankSeparator.replace("beta XYZ", "beta xyz"), [1]],
+    [withBlankSeparator.replace("| A | 17 |", "| A | 18 |"), [1, 2]],
+    [withBlankSeparator.replace("| B | 23 |", "| B | 24 |"), [1, 3]],
+  ] as const) {
+    await data.write(precisePath, changed);
+    await wiki.refresh();
+    assert.deepEqual(labels.flatMap((label, i) => {
+      const citation = preciseResult(wiki, label)[0];
+      if (citation.status === "current") return [];
+      assert.equal(citation.reason, "content_changed");
+      assert.ok(citation.latest?.evidence_id);
+      return [i];
+    }), expected);
+  }
+});
+
+void test("heading ancestry and table headers resolve exactly, with deterministic ambiguous, missing, and deleted states", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  const text = "| Key | Value |\n|---|---|\n| Z | 3 |\n\n# Parent A\n## Shared\nfirst proof\n\n# Parent B\n## Shared\nsecond proof\n";
+  await data.write(precisePath, text);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const heading = await preciseCitation(wiki, "heading", 7);
+  const table = await preciseCitation(wiki, "table", 1);
+  await wiki.writePage(preciseCourse, "Scope.md", "# Anchored proof", [heading, table], null);
+  const detachedTable = text.slice(0, text.indexOf("# Parent A"));
+  for (const [source, expected] of [
+    [text, [undefined, undefined]],
+    [text.replace("first proof", "first proof\n\n## Shared\nother proof"), ["anchor_ambiguous", undefined]],
+    [text.replace("## Shared", "## Shared extended"), ["anchor_missing", undefined]],
+    [text.replace("## Shared\nfirst proof\n\n", ""), ["anchor_missing", undefined]],
+    [detachedTable.replace("| Z | 3 |", "| Z | 3 | extra |") + text, [undefined, "anchor_ambiguous"]],
+    [detachedTable + text, [undefined, "anchor_ambiguous"]],
+    [text.replace("Key | Value", "Key | Value extended"), [undefined, "anchor_missing"]],
+    [text.slice(detachedTable.length), [undefined, "anchor_missing"]],
+  ] as const) {
+    await data.write(precisePath, source);
+    await wiki.refresh();
+    const tracked = preciseResult(wiki, "Anchored proof");
+    assert.deepEqual(tracked.map(item => item.reason), expected);
+    for (const citation of tracked.filter(item => item.reason)) {
+      assert.equal(citation.status, "stale");
+      assert.equal(citation.latest, undefined);
+    }
+  }
+  await unlink(join(data.root, precisePath));
+  await wiki.refresh();
+  assert.deepEqual(preciseResult(wiki, "Anchored proof").map(item => [item.status, item.reason]),
+    [["missing", "source_missing"], ["missing", "source_missing"]]);
+});
+
+void test("scoped writes reject duplicates, cross-heading reads, ambiguous tables and HTML tables", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  const reject = async (text: string, kind: "heading" | "table", target: number, error: RegExp) => {
+    await data.write(precisePath, text);
+    await wiki.refresh();
+    const citation = await preciseCitation(wiki, kind, target);
+    await assert.rejects(wiki.writePage(preciseCourse, "Rejected.md", "# Rejected", [citation], null), error);
+  };
+  const table = "| A | B |\n|---|---|\n| 1 | 2 |\n\n";
+  await reject("# Dup\none\n# Dup\ntwo", "heading", 2, /duplicate heading/);
+  await reject(table + table, "table", 1, /same heading and headers/);
+  await reject(table.replace("| 1 | 2 |", "| 1 | 2 | 3 |"), "table", 1, /ambiguous/);
+  await reject("<table>\n<tr><td>1</td></tr>\n</table>", "table", 1, /html_table/);
+  await data.write(precisePath, preciseText);
+  await wiki.refresh();
+  const evidence = await wiki.reader.read({ path: precisePath, line_start: 2, line_end: 5 });
+  assert.ok("evidence_id" in evidence && evidence.evidence_id);
+  await assert.rejects(wiki.writePage(preciseCourse, "Rejected.md", "# Rejected",
+    [{ evidence_id: evidence.evidence_id, scope: "heading" }], null), /cross multiple heading sections/);
+});
+
+void test("invalid source_scopes fail closed for base and section state and prohibit writes", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await data.write(precisePath, preciseText);
+  await wiki.refresh();
+  const page = await wiki.writePage(preciseCourse, "Page.md", "# Page", [await preciseCitation(wiki, "heading", 2)], null);
+  const initial = await wiki.scanner.readState(preciseCourse);
+  const scope = initial.pages[page.path].source_scopes![precisePath][0];
+  const invalid = [
+    { [precisePath]: [] },
+    { ["PRECISE/Unknown.md"]: [scope] },
+    { ["OTHER/Lecture.md"]: [scope] },
+    { [precisePath]: [scope, { ...scope, range_hash: hash("another version") }] },
+    { [precisePath]: Array.from({ length: 501 }, (_, i) => ({ ...scope, anchor_hash: hash(String(i)) })) },
+    { [precisePath]: [{ ...scope, anchor_hash: "badhash" }] },
+    { [precisePath]: [{ ...scope, range_hash: hash("uppercase").toUpperCase() }] },
+    { [precisePath]: [{ ...scope, kind: "paragraph" }] },
+    { [precisePath]: [{ ...scope, line_start: 1 }] },
+  ];
+  for (const source_scopes of invalid) {
+    for (const section of [false, true]) {
+      const raw = JSON.stringify({ ...initial, pages: { [page.path]: section
+        ? { ...initial.pages[page.path], base_sources: { [precisePath]: hash(preciseText) },
+          sections: { fixture: { hash: hash("# Page"), sources: { [precisePath]: hash(preciseText) }, source_scopes } } }
+        : { ...initial.pages[page.path], source_scopes } } });
+      await data.write(preciseState, raw);
+      await wiki.refresh(true);
+      assert.ok(wiki.changes(preciseCourse).state_error);
+      assert.ok((await wiki.verify(preciseCourse)).state_error);
+      await assert.rejects(wiki.writePage(preciseCourse, "Page.md", "# Rejected", [], page.content_hash), /Invalid Wiki state/);
+      assert.equal(await readFile(join(data.root, preciseState), "utf8"), raw);
+      assert.equal(await readFile(join(data.root, page.path), "utf8"), "# Page");
+    }
+  }
+});
+
+void test("scoped sections aggregate mixed Graph edges and Coverage with the same report and no extra reads", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  let reads = 0;
+  class CountingStore extends NodeVaultStore {
+    override readFile(path: string) {
+      reads++;
+      return super.readFile(path);
+    }
+  }
+  const wiki = new CourseWiki(new CountingStore(data.root));
+  await data.write(precisePath, preciseText);
+  await wiki.refresh();
+  const first = await preciseCitation(wiki, "heading", 2);
+  const second = await preciseCitation(wiki, "table", 1);
+  const page = await wiki.writePage(preciseCourse, "Twin.md", "# Twin concept", [first], null, { section_id: "first" });
+  await wiki.writePage(preciseCourse, "Twin.md", "Table", [second], page.content_hash, { section_id: "second" });
+  await wiki.writePage(preciseCourse, "Table.md", "# Table only", [second], null);
+  await wiki.writePage(preciseCourse, "00 - PRECISE Wiki Index.md", "[[Twin]]\n[[Table]]");
+  const note = wiki.findCourse(preciseCourse).notes.find(item => item.path === precisePath)!;
+  assert.strictEqual(scopeIndex(note.parsed), scopeIndex(note.parsed));
+  await data.write(precisePath, preciseText.replace("| A | 17 |", "| A | 18 |"));
+  await wiki.refreshPaths([{ path: precisePath }]);
+  assert.deepEqual(preciseResult(wiki, "Twin concept").map(item => [item.section_id, item.scope, item.status]), [
+    ["first", "heading", "current"], ["second", "table", "stale"],
+  ]);
+  assert.deepEqual(preciseResult(wiki, "Table only").map(item => item.status), ["stale"]);
+  const verified = await wiki.verify(preciseCourse);
+  const before = reads;
+  const { report, graph } = await wiki.verifyWithGraph(preciseCourse);
+  assert.equal(reads, before);
+  assert.deepEqual(report, verified);
+  assert.deepEqual(report.verified_sources, [precisePath]);
+  assert.deepEqual(report.stale_sources, []);
+  assert.deepEqual(graph.edges.filter(edge => edge.kind === "cites").map(edge => [edge.from, edge.statuses]).sort(), [
+    ["PRECISE/Wiki/Table.md", ["stale"]], [page.path, ["stale", "current"]],
+  ]);
+  await wiki.writePage(preciseCourse, "00 - PRECISE Wiki Index.md", "[[Table]]");
+  assert.deepEqual((await wiki.verify(preciseCourse)).stale_sources, [precisePath]);
+});
+
+void test("scoped citations survive omission and same-anchor merge, and are removed by replacement, clear, or drop", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  await data.write(precisePath, preciseText);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const h = await preciseCitation(wiki, "heading", 2);
+  const table = await preciseCitation(wiki, "table", 1);
+  for (const section_id of [undefined, "part"]) {
+    const relative = section_id ? "Section.md" : "Page.md";
+    const options = section_id ? { section_id } : {};
+    const page = await wiki.writePage(preciseCourse, relative, "# Body", [h], null, options);
+    const stored = async () => {
+      const entry = (await wiki.scanner.readState(preciseCourse)).pages[page.path];
+      return section_id ? entry.sections![section_id] : entry;
+    };
+    const kinds = async () => (await stored()).source_scopes?.[precisePath]?.map(scope => scope.kind);
+    let version = page.content_hash;
+    const patch = async (cited?: (string | Citation)[], extensions = {}) => {
+      version = (await wiki.writePage(preciseCourse, relative, "# Body", cited, version, { ...options, ...extensions })).content_hash;
+    };
+    await patch();
+    assert.deepEqual(await kinds(), ["heading"]);
+    await patch([h, table], { mergeCitations: true });
+    assert.deepEqual(await kinds(), ["heading", "table"]);
+    for (const mixed of [[precisePath, table], [table, precisePath]]) {
+      await assert.rejects(patch(mixed), /Cannot mix whole-file and scoped/);
+    }
+    await patch([table]);
+    assert.deepEqual(await kinds(), ["table"]);
+    await patch([precisePath], { mergeCitations: true });
+    assert.equal(await kinds(), undefined);
+    await assert.rejects(patch([h], { mergeCitations: true }), /Cannot mix whole-file and scoped/);
+    await patch([h], { mergeCitations: true, dropCitations: [precisePath] });
+    assert.deepEqual(await kinds(), ["heading"]);
+    await patch(undefined, { dropCitations: [precisePath] });
+    assert.equal(await kinds(), undefined);
+    assert.deepEqual((await stored()).sources, {});
+    await patch([table]);
+    await patch([]);
+    assert.equal(await kinds(), undefined);
+    assert.deepEqual((await stored()).sources, {});
+  }
+});
+
+void test("scoped writes detect changed sources before and after staging and roll back on state publication conflict", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  await data.write(precisePath, preciseText);
+  let race: "source" | "state" | undefined;
+  class RacingStore extends NodeVaultStore {
+    override async stage(path: string, bytes: Uint8Array) {
+      const staged = await super.stage(path, bytes);
+      if (path === preciseState && race === "source") await data.write(precisePath, preciseText + "edited while staging\n");
+      if (path === preciseState && race === "state") {
+        const state = await readFile(join(data.root, preciseState), "utf8");
+        await data.write(preciseState, state + "\n");
+      }
+      return staged;
+    }
+  }
+  const wiki = new CourseWiki(new RacingStore(data.root));
+  await wiki.refresh();
+  const citation = await preciseCitation(wiki, "table", 1);
+  const page = await wiki.writePage(preciseCourse, "Page.md", "# Original", [citation], null);
+  const state = await readFile(join(data.root, preciseState), "utf8");
+  const replace = () => wiki.writePage(preciseCourse, "Page.md", "# Candidate", [citation], page.content_hash);
+  await data.write(precisePath, preciseText + "edited before staging\n");
+  await assert.rejects(replace(), /Citation changed/);
+  await data.write(precisePath, preciseText);
+  race = "source";
+  await assert.rejects(replace(), /Citation changed/);
+  assert.equal(await readFile(join(data.root, page.path), "utf8"), "# Original");
+  assert.equal(await readFile(join(data.root, preciseState), "utf8"), state);
+  await data.write(precisePath, preciseText);
+  race = "state";
+  await assert.rejects(replace(), /conflict|changed/i);
+  assert.equal(await readFile(join(data.root, page.path), "utf8"), "# Original");
+  assert.equal(await readFile(join(data.root, preciseState), "utf8"), state + "\n");
+});
+
+void test("BYOK recompiles from the entire file while an independent citation stays current", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  await data.write(precisePath, preciseText);
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  await wiki.writePage(preciseCourse, "Proof.md", "# Narrow supporting proof", [await preciseCitation(wiki, "heading", 2)], null);
+  const compiler = new LlmCompiler(wiki, compilerSettings, async () => modelResponse("Fixture summary"));
+  assert.deepEqual((await compiler.compile(preciseCourse)).compiled, [precisePath]);
+  await data.write(precisePath, preciseText.replace("unrelated detail", "appendix changed"));
+  await wiki.refresh();
+  assert.equal(preciseResult(wiki, "Narrow supporting proof")[0].status, "current");
+  assert.deepEqual((await compiler.compile(preciseCourse)).compiled, [precisePath]);
+  const state = await wiki.scanner.readState(preciseCourse);
+  assert.equal(state.pages["PRECISE/Wiki/Compiled/Lecture.md"].compiled_source_hash,
+    hash(preciseText.replace("unrelated detail", "appendix changed")));
 });

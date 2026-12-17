@@ -22,7 +22,7 @@
 | --- | --- |
 | **回答容易幻觉，找不到原话在哪** | 每条命中均返回精确的 **1-based 物理行号**、`content_hash` 与 `evidence_id`，一点直达原文对应行。 |
 | **Markdown 表格被按字符切碎、漏行** | 原生解析完整表格（保留公式/行内代码里的 `\|`），支持带哈希校验的行分页，并在编辑器里**一键选中含表头的整张原表**。 |
-| **修改原文后，旧摘要悄悄过时** | 为每条引用登记 SHA-256 指纹，原文一改动自动标为 **Stale（已过期）**，并保留一键跳转到最新原文的入口。 |
+| **修改原文后，旧摘要悄悄过时** | 为每条引用登记 SHA-256 指纹，支持**整篇文件**或精确到具体 **`heading` 章节 / `table` 表格** —— 改无关段落不误报，前插内容自动重定位，真正受影响的页面立刻标为 **Stale（已过期）**。 |
 | **让 AI 写总结时不小心覆盖手写笔记** | 通过 `expected_page_hash` 乐观锁 + **受管 `section_id` 区块** 局部更新，区块外的手写笔记原封不动。 |
 | **本地配 MCP 服务折腾 Python / Node 环境** | 插件内置 **本机回环 Streamable HTTP MCP 服务**（`127.0.0.1:37215/mcp`），装完插件一条命令即可连上。 |
 | **只能在电脑上用** | 核心检索、表格跳转、当前笔记溯源、覆盖率体检和可选 BYOK 编译全部支持 **macOS、Windows、Linux、iPadOS、iOS 与 Android**。 |
@@ -93,7 +93,7 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 - **Search 标签页**：默认跟随当前笔记所在目录，也可切到任意目录或 **All courses**，按角色（`Wiki`、`Lecture`、`Quiz`、`Lab`、`Revision`、`Table`）与 `#tag` 筛选。支持段落级排序、中英双语 `aliases`、缩写识别、数学符号等价（`λ` / `\lambda`、`∇` / `\nabla`）与大小写敏感的 `exact` 精确查找，支持方向键与 Enter 直达。
 - **This note 标签页**：随你当前阅读的笔记动态切换：
   - 阅读**原始笔记**时：展示覆盖状态（`Verified` / `Stale` / `Linked only` / `Unreachable` / `Uncovered`）、引用它的 Wiki 页面（**Cited by**），以及可一键选中整张含表头原表的 **Tables** 列表。
-  - 阅读 **Wiki 页面**时：列出所有 **Registered sources** 的 `current` / `stale` / `missing` 状态，点击直达对应标题或 block。
+  - 阅读 **Wiki 页面**时：独立列出每条 **Registered sources**（包括同一来源的不同 `heading` / `table` 精确引用）的 `current` / `stale` / `missing` 状态、失效原因（目标消失或重名歧义），点击直达最新物理行。
 - **Folders 标签页**：以卡片形式展示每个知识根目录的**当前引用覆盖进度条**、零 Wiki 目录的首次编译 Prompt 引导、非零问题徽章（全部健康时显示 `All clear`）、**View graph** / **Open Index** / **Open Coverage** 快捷入口、自动隐藏空分组的体检报告，以及可选的 **Compile changes**（BYOK 编译）。
 - **Evidence Provenance Graph 证据血缘图（主编辑区）**：运行 **Check wiki** 后点 **View evidence graph**（或在 `Folders` 点 **View graph**、在 `This note` 点 **Trace this note**、或命令面板运行 **Open evidence graph for current folder**），以 `Wiki Index → 概念页 → 原始资料` 三栏分层有向图直观查看绿（当前）/ 橙（已过期）/ 红虚线（缺失）引用关系；点选任意变更原文即可高亮受影响的上游 Wiki 页面并在保留图谱标签页的前提下直达笔记。支持 150+ 篇大库自动分页与移动端窄屏纵向浏览。
 - **自定义嵌套根目录**：在 **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** 中可逐层模糊搜索并添加多个嵌套目录，实时预览笔记数和 Wiki 输出路径。
@@ -110,7 +110,7 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 | `wiki_read_table` | 结构化 Markdown 表格读取与哈希校验行分页 |
 | `wiki_related` | 解析出链、反链与嵌入关系 |
 | `wiki_scan_changes` | 分开报告 `source_changed`（原文变更）与 `page_edited`（页面手改） |
-| `wiki_write_page` | 基于 `expected_page_hash` 安全写入 `Wiki/` 页面或 `section_id` 区块（默认关闭，需手动开启） |
+| `wiki_write_page` | 基于 `expected_page_hash` 安全写入 `Wiki/` 页面或 `section_id` 区块，支持整文件或 `heading`/`table` 精确引用（默认关闭，需手动开启） |
 | `wiki_verify` | 全面检查覆盖率、可达性、断链与过期来源 |
 
 仓库附带两套兼容主流 Agent 客户端的配套 Skill：
@@ -191,7 +191,9 @@ codex mcp add course-wiki -- node /path/to/course-wiki-mcp.mjs --vault "/path/to
 <details>
 <summary><strong>证据与表格分页协议</strong></summary>
 
-- Wiki 搜索结果的 `cited_sources` 包含来源路径、`cited_hash` 与 `current` / `stale` / `missing` 状态；优先通过 `location.evidence_id`（最新）或 `latest.evidence_id`（过期引用的当前原文）读取。
+- Wiki 搜索结果的 `cited_sources` 包含来源路径、`cited_hash`、`status`（`current` / `stale` / `missing`），以及可选的 `scope`（`heading` / `table`）、`section_id` 和 `reason`（`content_changed` / `anchor_missing` / `anchor_ambiguous` / `source_missing`）。优先通过 `location.evidence_id`（最新）或 `latest.evidence_id`（唯一重定位后的过期引用）读取；当目标消失或存在歧义时不会返回误导性位置，请按路径重新检索或读取。
+- `wiki_write_page` 支持整文件引用（`"Research/Experiments.md"` 或 `{ path, content_hash }`）以及精确范围引用（`{ evidence_id, scope: "heading" | "table" }`）。精确引用只追踪对应唯一章节（含子章节）或完整结构化表格的文本变化，并在文首插入内容或新增其他表格时自动重定位；精确引用无法自动感知范围外的语义变化，依赖整篇上下文的综述、跨章节内容或 `ambiguous` / `html_table` 表格请继续使用整文件引用。
+- **版本兼容性**：`.wiki_state.json` 保持 `version: 1`，旧状态零迁移。旧版插件仍可依靠文件哈希保守读取 `1.5.0` 状态，但使用旧版重写页面会丢弃未知的精确引用字段。
 - `wiki_read_table` 接受 `evidence_id` 或 `path` + 1-based `table_index`（默认 40 行，上限 200），续页时需同时传入 `next_row`（作为 `row_start`）与 `content_hash` 直至不再返回 `next_row`。
 - 标记为 `structure: "ambiguous"` / `"html_table"` 的表格以及 `oversized_header` / `oversized_row` 行号可直接配合 `wiki_read_evidence` 按物理行号回读原文。
 - 超长单行通过 UTF-16 `next_char_offset` → `char_offset` + `content_hash` 切片分页，文件改动时需从新版本重新读取。

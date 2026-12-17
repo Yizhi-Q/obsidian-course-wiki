@@ -121,7 +121,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: "wiki_scan_changes",
-    description: "Compare indexed source notes and Wiki pages against recorded dependency state without modifying files. Returns a single report when course is set, or {items:[...]} for all roots. Reports original-source paths in added/modified/deleted, and Wiki page paths in source_changed (cited sources modified or missing) and page_edited (Wiki page hash changed since last write; a page may appear in both). Use wiki_verify for index, link, and coverage diagnostics.",
+    description: "Compare indexed source notes and Wiki pages against recorded dependency state without modifying files. Returns a single report when course is set, or {items:[...]} for all roots. Reports whole-file source changes in added/modified/deleted, and Wiki page paths in source_changed (whole-file or scoped heading/table citations changed, disappeared, or became ambiguous) and page_edited (Wiki page hash changed since last write; a page may appear in both). Use wiki_verify for index, link, and coverage diagnostics.",
     inputSchema: paramsSchema({
       course: string("Optional vault-relative root path from wiki_list_courses (e.g. '.', 'ML-101', or 'Courses/CS101'). Omit to scan all indexed roots."),
     }),
@@ -144,7 +144,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: "wiki_search",
-    description: "Search indexed notes and Markdown tables for grounded evidence. Returns {items:[...]} containing path, role, 1-based line_start/line_end, excerpt, evidence_id, optional table_index, and cited_sources on Wiki hits. Follow evidence_id with wiki_read_evidence (or table_index with wiki_read_table) before quoting details; use wiki_related to inspect links for a known note path.",
+    description: "Search indexed notes and Markdown tables for grounded evidence. Returns {items:[...]} containing path, role, 1-based line_start/line_end, excerpt, evidence_id, optional table_index, and cited_sources on Wiki hits (with status, optional scope/section_id/reason, and latest relocated evidence_id when uniquely resolved). Follow evidence_id with wiki_read_evidence (or table_index with wiki_read_table) before quoting details; use wiki_related to inspect links for a known note path.",
     inputSchema: paramsSchema({
       query: string("Search text (1-500 chars). auto and keyword match bilingual aliases, abbreviations, and math symbols (e.g. \\nabla); exact matches literal case-sensitive source text.", 500),
       course: string("Optional vault-relative root path from wiki_list_courses to restrict search to one root."),
@@ -172,7 +172,24 @@ export const tools: ToolDefinition[] = [
               content_hash: { type: "string" },
               freshness: { type: "string", enum: ["current", "stale"] },
               table_index: { type: "integer" },
-              cited_sources: { type: "array", items: { type: "object", additionalProperties: true } },
+              cited_sources: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    path: { type: "string" },
+                    status: { type: "string", enum: ["current", "stale", "missing"] },
+                    cited_hash: { type: "string" },
+                    scope: { type: "string", enum: ["heading", "table"] },
+                    section_id: { type: "string" },
+                    reason: { type: "string", enum: ["content_changed", "anchor_missing", "anchor_ambiguous", "source_missing"] },
+                    location: { type: "object", additionalProperties: true },
+                    latest: { type: "object", additionalProperties: true },
+                  },
+                  required: ["path", "status", "cited_hash"],
+                  additionalProperties: true,
+                },
+              },
             },
             required: ["evidence_id", "path", "course", "role", "heading", "line_start", "line_end", "excerpt", "content_hash", "freshness"],
             additionalProperties: true,
@@ -251,12 +268,12 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: "wiki_write_page",
-    description: "Write or update a Markdown page inside <course>/Wiki/ (top-level Wiki/ for course '.') and record its cited source hashes (the only mutating tool; requires Allow MCP writes or --allow-write, otherwise returns isError:true). Supports full-page writes or targeted managed section updates via section_id while preserving handwritten content outside managed markers. Pass expected_page_hash from your latest read (or null for a new page; required when section_id is set). Page or citation hash mismatches fail with isError:true so you can re-read and merge. Returns {path,content_hash,cited_sources,section_id?}.",
+    description: "Write or update a Markdown page inside <course>/Wiki/ (top-level Wiki/ for course '.') and record its cited source dependencies (the only mutating tool; requires Allow MCP writes or --allow-write, otherwise returns isError:true). Supports full-page writes or targeted managed section updates via section_id while preserving handwritten content outside managed markers. cited_sources accepts whole-file citations (path or {path, content_hash}) or precise scoped citations ({evidence_id, scope:'heading'|'table'}) so edits to unrelated sections do not mark unaffected Wiki pages stale. Pass expected_page_hash from your latest read (or null for a new page; required when section_id is set). Page or source hash mismatches fail with isError:true so you can re-read and merge. Returns {path,content_hash,cited_sources,section_id?}.",
     inputSchema: paramsSchema({
       course: string("Vault-relative root path from wiki_list_courses whose Wiki/ folder will be written."),
       relative_path: string("Visible Markdown path relative to <course>/Wiki/ (e.g. 'Concepts/Gradient Descent.md'; no hidden segments or '..')."),
       content: string("Markdown body to write (up to 2 MB): full page content, or the section body when section_id is provided.", 2_000_000),
-      section_id: string("Optional managed section identifier (1-80 chars, [a-zA-Z0-9][a-zA-Z0-9_-]*). Updates only that block while preserving handwritten notes outside markers; requires expected_page_hash.", 80),
+      section_id: string("Optional managed section identifier (1-80 chars, [a-zA-Z0-9][a-zA-Z0-9_-]*). Targets which Wiki block is updated (independent of citation scope) while preserving handwritten notes outside markers; requires expected_page_hash.", 80),
       section_title: string("Optional single-line H2 heading rendered inside the managed section (1-200 chars); valid only when section_id is set.", 200),
       expected_page_hash: {
         description: "Optimistic-lock 64-char SHA-256 hex hash of the existing Wiki page from your latest read, or null when creating a new page. Required when section_id is set.",
@@ -265,14 +282,18 @@ export const tools: ToolDefinition[] = [
       cited_sources: {
         type: "array",
         maxItems: 500,
-        description: "Optional list (max 500) of indexed source notes actually used. Omit to preserve existing registered citations; pass [] to clear them. Each entry is a vault-relative source path or {path, content_hash} verified against disk.",
+        description: "Optional list (max 500) of indexed sources actually used. Omit to preserve existing registered citations; pass [] to clear them. Each entry is a whole-file vault-relative path, {path, content_hash}, or {evidence_id, scope:'heading'|'table'} for precise section/table tracking (verified against the current full-file hash on disk; do not mix whole-file and scoped citations for the same source in one block).",
         items: {
           anyOf: [
-            string("Vault-relative path of an indexed source note in this course."),
+            string("Vault-relative path of an indexed source note in this course (tracks the whole file)."),
             paramsSchema({
               path: string("Vault-relative path of an indexed source note in this course."),
               content_hash: string("Optional 64-char SHA-256 hex hash from your evidence read to reject writes if the source changed.", 64),
-            }, ["path"], "Source citation with optional content_hash verification."),
+            }, ["path"], "Whole-file source citation with optional content_hash verification."),
+            paramsSchema({
+              evidence_id: string("Current evidence_id from wiki_read_evidence or wiki_read_table; encodes path, full-file content_hash, line range, and optional table_index."),
+              scope: { type: "string", maxLength: 8192, enum: ["heading", "table"], description: "Source tracking granularity: 'heading' tracks the deepest unique enclosing heading section (including subsections), or 'table' tracks one complete parsed Markdown table (ambiguous and HTML tables require whole-file citations)." },
+            }, ["evidence_id", "scope"], "Precise heading or table citation verified against the current full-file hash on disk."),
           ],
         },
       },
@@ -291,7 +312,7 @@ export const tools: ToolDefinition[] = [
   },
   {
     name: "wiki_verify",
-    description: "Audit one course Wiki's structural health and source coverage without modifying files. Returns index_path (null if index is missing), coverage_path, broken_links, orphan_pages, stale_pages, source_changed, page_edited, and five mutually exclusive source lists (verified_sources, stale_sources, unreachable_sources, linked_only_sources, uncovered_sources). Run after compiling or to find uncovered notes; use wiki_scan_changes for lightweight change detection across roots.",
+    description: "Audit one course Wiki's structural health and source coverage without modifying files. Returns index_path (null if index is missing), coverage_path, broken_links, orphan_pages, stale_pages, source_changed, page_edited, and five mutually exclusive source lists (verified_sources, stale_sources, unreachable_sources, linked_only_sources, uncovered_sources) reflecting both whole-file and scoped heading/table citations. Run after compiling or to find uncovered notes; use wiki_scan_changes for lightweight change detection across roots.",
     inputSchema: paramsSchema({
       course: string("Vault-relative root path from wiki_list_courses to audit."),
     }, ["course"]),
@@ -405,7 +426,7 @@ export class Protocol {
             capabilities: { tools: {}, prompts: {}, resources: {} },
             serverInfo,
             _meta: { [writeEnabledKey]: this.allowWrite() },
-            instructions: "Local-first Obsidian evidence index. Query workflow: call wiki_list_courses to discover roots, wiki_search to locate passages or tables, then wiki_read_evidence or wiki_read_table to verify exact lines and complete rows before citing vault-relative paths and 1-based line ranges. Maintenance workflow: call wiki_scan_changes, inspect changed sources and edited Wiki pages, write updates with wiki_write_page using expected_page_hash and cited_sources when writes are enabled, then audit with wiki_verify.",
+            instructions: "Local-first Obsidian evidence index. Query workflow: call wiki_list_courses to discover roots, wiki_search to locate passages or tables, then wiki_read_evidence or wiki_read_table to verify exact lines and complete rows before citing vault-relative paths and 1-based line ranges. Maintenance workflow: call wiki_scan_changes, inspect changed sources and edited Wiki pages, write updates with wiki_write_page using expected_page_hash and cited_sources ({evidence_id, scope:'heading'|'table'} for precise section/table tracking or {path, content_hash} for whole files) when writes are enabled, then audit with wiki_verify.",
           });
         case "ping": return result({});
         case "tools/list": {

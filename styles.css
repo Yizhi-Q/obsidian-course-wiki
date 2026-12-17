@@ -65,7 +65,7 @@
 .course-wiki-hit-meta { opacity: 0.9; }
 .course-wiki-excerpt { color: var(--text-normal); line-height: 1.45; white-space: pre-line; }
 .course-wiki-match { background: var(--text-highlight-bg); border-radius: 2px; color: var(--text-normal); padding: 0 2px; }
-.course-wiki-source, .course-wiki-source-static { border-left: 2px solid var(--interactive-accent); border-radius: 0; display: block; font-size: var(--font-ui-smaller); margin: 0 10px 8px; padding: 4px 8px; text-align: left; }
+.course-wiki-source, .course-wiki-source-static { border-left: 2px solid var(--interactive-accent); border-radius: 0; display: block; font-size: var(--font-ui-smaller); margin: 0 10px 8px; overflow-wrap: anywhere; padding: 4px 8px; text-align: left; white-space: normal; word-break: break-word; }
 .course-wiki-source { background: var(--background-primary); box-shadow: none; height: auto; max-width: calc(100% - 20px); overflow-wrap: anywhere; white-space: normal; width: calc(100% - 20px); }
 .course-wiki-source:hover { background: var(--background-modifier-hover); }
 .course-wiki-source.is-warn, .course-wiki-source-static.is-warn { border-left-color: var(--color-orange); }
@@ -90,9 +90,9 @@
 .course-wiki-list { display: flex; flex-direction: column; gap: 3px; list-style: none; margin: 6px 0 0; padding: 0; }
 .course-wiki-list-row { background: transparent; border: none; border-radius: var(--radius-s); box-shadow: none; color: var(--text-normal); display: block; font-size: var(--font-ui-smaller); height: auto; max-width: 100%; overflow-wrap: anywhere; padding: 5px 7px; text-align: start; white-space: normal; width: 100%; }
 .course-wiki-list-row:hover { background: var(--background-modifier-hover); }
-.course-wiki-list-row.is-warn { border-left: 2px solid var(--color-orange); padding-left: 7px; }
+.course-wiki-list-row.is-warn, .course-wiki-list-static.is-warn { border-left: 2px solid var(--color-orange); padding-left: 7px; }
 .course-wiki-list-row.is-danger, .course-wiki-list-static.is-danger { border-left: 2px solid var(--color-red); color: var(--text-error); padding-left: 7px; }
-.course-wiki-list-static { font-size: var(--font-ui-smaller); padding: 4px 7px; }
+.course-wiki-list-static { font-size: var(--font-ui-smaller); overflow-wrap: anywhere; padding: 4px 7px; white-space: normal; word-break: break-word; }
 
 .course-wiki-courses { display: flex; flex-direction: column; gap: 8px; }
 .course-wiki-progress-row { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }

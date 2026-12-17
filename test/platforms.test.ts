@@ -1235,3 +1235,79 @@ void test("missing BYOK, stopped MCP, and read-only MCP surface actionable setup
     plugin.onunload();
   }
 });
+
+void test("mobile scoped citations render in Search and This note, relocate on click, and disable unsafe jumps", async () => {
+  const app = fixtureApp();
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  assert.doesNotMatch(bundle, /\.innerHTML\b|navigator\.clipboard|\bvault\.delete\b/);
+  const manifest = JSON.parse(await readFile(new URL("../dist/manifest.json", import.meta.url), "utf8")) as { isDesktopOnly: boolean };
+  assert.equal(manifest.isDesktopOnly, false);
+  runInNewContext(bundle, app.context);
+  const plugin = new app.module.exports.default();
+  const settled = () => new Promise<void>(resolve => setImmediate(resolve));
+  const changeSource = (text: string) => app.vault.modifyBinary(new TFile(lecture), new TextEncoder().encode(text).buffer);
+  try {
+    await plugin.onload();
+    const heading = await plugin.wiki.reader.read({ path: lecture, line_start: 8, line_end: 8 });
+    const table = await plugin.wiki.reader.table({ path: lecture, table_index: 1 });
+    assert.ok("evidence_id" in heading && heading.evidence_id);
+    assert.ok("evidence_id" in table && table.evidence_id);
+    const page = await plugin.wiki.writePage("DEMO101", "Precise.md", "# Scoped proof marker", [
+      { evidence_id: heading.evidence_id, scope: "heading" },
+      { evidence_id: table.evidence_id, scope: "table" },
+    ], null);
+    await plugin.openSidebar();
+    app.setActiveFile(page.path);
+    const root = app.sidebar.view!.contentEl;
+    const get = (cls: string, label: string) => root.descendants().filter(el => el.hasClass(cls)).find(el => el.text.includes(label));
+    const input = root.descendants().find(el => el.options.attr?.["aria-label"] === "Search indexed notes")!;
+    input.value = "Scoped proof marker";
+    input.dispatch("input");
+    app.flushTimers();
+    assert.ok(get("course-wiki-source", "Vision · current"));
+    assert.ok(get("course-wiki-source", "Metrics · Table 1 · current"));
+    assert.ok(get("course-wiki-list-row", "Vision · current"));
+    const tableButton = get("course-wiki-list-row", "Metrics · Table 1 · current")!;
+    assert.ok(tableButton);
+
+    const beginning = "| Extra | Count |\n|---|---|\n| X | 10 |\n\n";
+    // Insert after frontmatter so the original headings retain their physical meaning.
+    const moved = original.replace("# Vision", beginning + "# Vision");
+    await changeSource(moved);
+    tableButton.click();
+    await settled();
+    assert.equal(app.note.opened?.file.path, lecture);
+    assert.deepEqual([app.note.selection?.from.line, app.note.selection?.to.line], [15, 19]);
+    assert.ok(app.notices.some(notice => notice.includes("updated citation target")));
+    app.setActiveFile(page.path);
+    const tableAfterMove = get("course-wiki-source", "Metrics · Table 2 · current")!;
+    const headingAfterMove = get("course-wiki-list-row", "Vision · current")!;
+    assert.ok(tableAfterMove && headingAfterMove);
+    const cursor = app.note.selection;
+    await changeSource(moved.replace("| Model | Accuracy | Sign |", "| Renamed | Accuracy | Sign |") + "\n# Vision\nDuplicate section");
+    headingAfterMove.click();
+    await settled();
+    assert.equal(app.note.selection, cursor);
+    assert.ok(app.notices.some(notice => notice.includes("cited heading or table is now ambiguous")));
+    tableAfterMove.click();
+    await settled();
+    assert.equal(app.note.selection, cursor);
+    assert.ok(app.notices.some(notice => notice.includes("cited heading or table is no longer present")));
+    app.setActiveFile(page.path);
+    for (const label of ["ambiguous heading", "table not found"]) {
+      assert.ok(get("course-wiki-source-static", label));
+      assert.ok(get("course-wiki-list-static", label));
+      assert.equal(get("course-wiki-source", label), undefined);
+      assert.equal(get("course-wiki-list-row", label), undefined);
+    }
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
+  } finally { plugin.onunload(); }
+});
+
+void test("precise citation rows wrap at sidebar widths around 320px and buttons have 44px mobile targets", async () => {
+  const css = await readFile(new URL("../dist/styles.css", import.meta.url), "utf8");
+  for (const selector of ["course-wiki-source-static", "course-wiki-source", "course-wiki-list-row", "course-wiki-list-static"]) {
+    assert.match(css, new RegExp(`\\.${selector}(?:,|\\s+)[^{}]*\\{[^}]*overflow-wrap: anywhere;[^}]*white-space: normal`));
+  }
+  assert.match(css, /\.is-mobile \.course-wiki button,[^{}]+\{ min-height: 44px; \}/);
+});

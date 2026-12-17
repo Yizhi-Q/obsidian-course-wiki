@@ -292,8 +292,8 @@ export class LlmCompiler {
     const pending = this.wiki.changes(courseName);
     const report = [
       ...([
-        ["Verified sources", "A page reachable from the Wiki Index cites the current source hash.", health.verified_sources],
-        ["Stale sources", "A reachable page cites an older source hash. Review the current source and update the citation.", health.stale_sources],
+        ["Verified sources", "A page reachable from the Wiki Index cites the current source version (or current tracked heading/table scope).", health.verified_sources],
+        ["Stale sources", "A reachable page cites an older source version, or a tracked heading/table changed or could no longer be uniquely located. Review the current source and update the citation.", health.stale_sources],
         ["Linked-only sources", "A reachable page links to the source. The source has no registered citation.", health.linked_only_sources],
         ["Unreachable sources", "Only orphan pages cite the source. Link the relevant concept from the Wiki Index.", health.unreachable_sources],
         ["Uncovered sources", "The source has no registered citation or link from a reachable Wiki page.", health.uncovered_sources],

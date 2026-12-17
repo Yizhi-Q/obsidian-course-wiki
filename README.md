@@ -23,7 +23,7 @@ English | [简体中文](README.zh-CN.md)
 | --- | --- |
 | **Hallucinated or approximate answers** with no way to verify the original quote | Returns bounded **1-based physical line ranges**, `content_hash`, and `evidence_id` for every hit — click to jump straight to the source line. |
 | **Broken or truncated Markdown tables** split mid-row by naive chunkers | Parses tables cleanly (preserving `\|` inside math/code), pages rows with hash verification, and lets you **select the full original table** in one click. |
-| **Silent drift** when you edit source notes after an AI summarizes them | Tracks every citation's SHA-256 hash and automatically marks outdated entries **Stale**, with a one-click jump to the latest original. |
+| **Silent drift** when you edit source notes after an AI summarizes them | Tracks every citation's SHA-256 hash — either **whole-file** or scoped to a specific **`heading` or `table`** — so unrelated edits keep unaffected pages **Current**, insertions auto-relocate, and real changes flag **Stale** immediately. |
 | **AI overwrites your handwritten notes** when updating synthesized pages | Enforces `expected_page_hash` optimistic locking and **managed `section_id` blocks** so your handwritten commentary outside managed blocks stays untouched. |
 | **Painful local server setup** requiring Python/Node runtimes | Ships a **built-in loopback Streamable HTTP MCP server** (`127.0.0.1:37215/mcp`) right inside Obsidian — install the plugin and connect in one command. |
 | **Desktop-only lock-in** | Core search, table navigation, source inspection, coverage checks, and optional BYOK compilation run on **macOS, Windows, Linux, iPadOS, iOS, and Android**. |
@@ -94,7 +94,7 @@ Open **Evidence Wiki MCP: Open sidebar** (or assign a hotkey to **Evidence Wiki 
 - **Search Tab**: Follows the active folder or searches **All courses** with filters for role (`Wiki`, `Lecture`, `Quiz`, `Lab`, `Revision`, `Table`) and frontmatter `#tags`. Supports paragraph-level ranking, English/Chinese `aliases`, explicit abbreviations, math symbol equivalence (`λ` / `\lambda`, `∇` / `\nabla`), and case-sensitive literal `exact` search. Keyboard navigable (`↑`/`↓`/`Enter`).
 - **This note Tab**: Context card for whichever indexed note you are reading:
   - On a **source note**: displays its coverage badge (`Verified`, `Stale`, `Linked only`, `Unreachable`, `Uncovered`), **Cited by** wiki links, and **Tables** that select the entire Markdown table (including headers) in the editor.
-  - On a **wiki page**: lists every **Registered source** with `current` / `stale` / `missing` status and direct heading/block navigation.
+  - On a **wiki page**: lists every **Registered source** (including distinct `heading` and `table` scopes from the same note) with `current` / `stale` / `missing` status, failure reasons (`heading/table not found` or `ambiguous`), and direct navigation to the latest physical lines.
 - **Folders Tab**: Shows per-root **current-citation coverage progress bars**, zero-Wiki onboarding with a ready-to-copy prompt, non-zero issue badges (`All clear` when clean), **View graph** / **Open Index** / **Open Coverage** shortcuts, clickable health reports that hide empty sections, and optional **Compile changes** (BYOK).
 - **Evidence Provenance Graph (Main Pane)**: After running **Check wiki** (or clicking **View graph** / **Trace this note** / **Evidence Wiki MCP: Open evidence graph for current folder**), inspect a layered `Index → Concept Pages → Source Notes` graph with color-coded `current`, `stale`, and `missing` citation edges. Click any changed source to highlight every affected Wiki page upstream and open it without closing the graph. Scales cleanly to 150+ notes with 1-hop pagination and stacks vertically on mobile.
 - **Custom Nested Folders**: Open **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** to choose specific roots, preview note counts and Wiki paths, and click **Apply indexed folders**.
@@ -113,7 +113,7 @@ The local MCP server exposes **8 focused tools**:
 | `wiki_read_table` | Read structured Markdown tables with hash-verified row pagination |
 | `wiki_related` | Resolve outgoing links, backlinks, and embeds |
 | `wiki_scan_changes` | Separately report `source_changed` vs. `page_edited` |
-| `wiki_write_page` | Safely write/update `Wiki/` pages or `section_id` blocks with `expected_page_hash` (opt-in) |
+| `wiki_write_page` | Safely write/update `Wiki/` pages or `section_id` blocks with `expected_page_hash` and whole-file or `heading`/`table` citations (opt-in) |
 | `wiki_verify` | Run full coverage, reachability, broken-link, and stale-source audit |
 
 Two companion skills are included for compatible AI clients:
@@ -194,7 +194,9 @@ For a custom local entry in client JSON, set `command` to `node` and set `args` 
 <details>
 <summary><strong>Evidence &amp; table pagination contract</strong></summary>
 
-- Wiki hits include `cited_sources` with `path`, `cited_hash`, and `current` / `stale` / `missing` status. Follow `location.evidence_id` (current) or `latest.evidence_id` (stale).
+- Wiki hits include `cited_sources` with `path`, `cited_hash`, `status` (`current` / `stale` / `missing`), optional `scope` (`heading` / `table`), `section_id`, and `reason` (`content_changed` / `anchor_missing` / `anchor_ambiguous` / `source_missing`). Follow `location.evidence_id` (current) or `latest.evidence_id` (stale when uniquely located); when an anchor is missing or ambiguous, search or read the source by path instead of guessing.
+- `wiki_write_page` accepts whole-file citations (`"Research/Experiments.md"` or `{ path, content_hash }`) or precise scoped citations (`{ evidence_id, scope: "heading" | "table" }`). Scoped citations track text changes inside that unique heading section (including subsections) or complete parsed Markdown table and automatically relocate when lines or other tables are inserted above. Use whole-file citations when a summary depends on full-note context, crosses multiple headings, or cites `ambiguous` / `html_table` tables.
+- **Compatibility**: `.wiki_state.json` remains `version: 1` with zero migration required. Older plugin versions can still read `1.5.0` state files using whole-file hashes, though rewriting a page with an older version drops scoped citation metadata.
 - `wiki_read_table` takes `evidence_id` or `path` + 1-based `table_index` (default 40 rows, max 200). Pass `next_row` as `row_start` together with `content_hash` until `next_row` is absent.
 - Tables marked `structure: "ambiguous"` or `"html_table"`, plus `oversized_header` / `oversized_row` line numbers, fall back cleanly to `wiki_read_evidence` on the original Markdown.
 - Long evidence lines paginate via UTF-16 `next_char_offset` → `char_offset` + `content_hash` with configurable `max_chars`. If the file changed mid-pagination, restart from the new version.

@@ -1,8 +1,10 @@
 import { assertPageVersion, pageVersion } from "./page-version.ts";
 import { decode, encode, exceedsCharacterLimit, hash } from "./bytes.ts";
+import { createScope, resolvePageDependencies, type CitationScopeKind, type SourceScopes, type StoredScope } from "./citation-scope.ts";
+import { decodeEvidence } from "./evidence-reader.ts";
 import { normalize, normalizeWikiLinkPaths, parseMarkdown, type WikiLink } from "./markdown-parser.ts";
 import { basename, relativeLink, relativePath, safeParts, vaultPath, vaultRootId, wikiDirectory, windowsSegment } from "./vault-path.ts";
-import { indexTitle, isSource, removedSourceMarker, pageChanges, pageDependencies, stalePages, stateName, validSectionId, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
+import { indexTitle, isSource, removedSourceMarker, pageChanges, stalePages, stateName, validSectionId, within, type VaultChange, type Course, type Note, type VaultScanner } from "./vault-scanner.ts";
 import type { StagedWrite } from "./vault-store.ts";
 
 export interface WriteOptions {
@@ -16,9 +18,13 @@ export interface WriteOptions {
   section_title?: string;
 }
 
-export interface Citation {
-  path: string;
-  content_hash?: string;
+export type Citation =
+  | { path: string; content_hash?: string }
+  | { evidence_id: string; scope: CitationScopeKind };
+
+function toSourceScopes(scopes: Map<string, StoredScope[]>): SourceScopes | undefined {
+  const entries = [...scopes.entries()].filter(([, list]) => list.length > 0);
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 export interface ResolvedLink extends WikiLink {
@@ -135,6 +141,7 @@ export class WikiManager {
       const text = previous ? decode(previous) : "";
       const sections = new Map(Object.entries(stored?.sections ?? {}));
       const base = stored?.base_sources ?? stored?.sources ?? {};
+      const baseScopes = stored?.source_scopes;
       let updated = nextContent;
       let blockHash: string | undefined;
       if (id !== undefined) {
@@ -162,30 +169,97 @@ export class WikiManager {
       if (bytes.byteLength > 2_000_000) throw new Error("Wiki pages are limited to 2 MB");
       const sources = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
       const existingDependencies = id === undefined ? base : sections.get(id)?.sources ?? {};
+      const existingScopes = id === undefined ? baseScopes : sections.get(id)?.source_scopes;
       const keepExisting = citedSources === undefined || Boolean(options?.mergeCitations);
       const dependencies = new Map<string, string>(keepExisting ? Object.entries(existingDependencies) : []);
-      for (const dropped of options?.dropCitations ?? []) dependencies.delete(dropped);
-      const verifiedCitations = new Map<string, string>();
-      for (const citation of citedSources ?? []) {
-        const source = typeof citation === "string" ? { path: citation } : citation;
-        const path = safeParts(source.path).join("/");
-        if (!sources.has(path)) throw new Error(`Citation must be an indexed source in this course: ${path}`);
-        const buffer = await this.scanner.readFile(path);
-        if (!buffer) throw new Error(`Citation disappeared: ${path}`);
-        const value = hash(buffer);
-        if (value !== (source.content_hash ?? sources.get(path)!.content_hash)) throw new Error(`Citation changed. Re-read source: ${path}`);
-        dependencies.set(path, value);
-        verifiedCitations.set(path, value);
+      const scopes = new Map<string, StoredScope[]>(
+        keepExisting && existingScopes
+          ? Object.entries(existingScopes).map(([key, list]) => [key, list.map(item => ({ ...item }))])
+          : [],
+      );
+      for (const dropped of options?.dropCitations ?? []) {
+        dependencies.delete(dropped);
+        scopes.delete(dropped);
       }
+      const verifiedCitations = new Map<string, string>();
+      const incomingWhole = new Set<string>();
+      const incomingScoped = new Map<string, StoredScope[]>();
+      for (const citation of citedSources ?? []) {
+        if (typeof citation === "object" && "evidence_id" in citation) {
+          if (citation.scope !== "heading" && citation.scope !== "table") throw new Error("Citation scope must be 'heading' or 'table'");
+          const reference = decodeEvidence(citation.evidence_id);
+          const sourcePath = safeParts(reference.path).join("/");
+          if (!sources.has(sourcePath)) throw new Error(`Citation must be an indexed source in this course: ${sourcePath}`);
+          if (incomingWhole.has(sourcePath)) {
+            throw new Error(`Cannot mix whole-file and scoped citations for the same source in one block: ${sourcePath}`);
+          }
+          const buffer = await this.scanner.readFile(sourcePath);
+          if (!buffer) throw new Error(`Citation disappeared: ${sourcePath}`);
+          const value = hash(buffer);
+          if (value !== reference.content_hash) throw new Error(`Citation changed. Re-read source: ${sourcePath}`);
+          const indexed = sources.get(sourcePath)!;
+          const parsed = indexed.content_hash === value ? indexed.parsed : parseMarkdown(decode(buffer));
+          const storedScope = createScope(parsed, reference, citation.scope);
+          const list = incomingScoped.get(sourcePath) ?? [];
+          const key = `${storedScope.kind}:${storedScope.anchor_hash}`;
+          const existingIndex = list.findIndex(item => `${item.kind}:${item.anchor_hash}` === key);
+          if (existingIndex >= 0) list[existingIndex] = storedScope;
+          else list.push(storedScope);
+          incomingScoped.set(sourcePath, list);
+          verifiedCitations.set(sourcePath, value);
+          continue;
+        }
+        const source = typeof citation === "string" ? { path: citation } : citation;
+        const sourcePath = safeParts(source.path).join("/");
+        if (!sources.has(sourcePath)) throw new Error(`Citation must be an indexed source in this course: ${sourcePath}`);
+        if (incomingScoped.has(sourcePath)) {
+          throw new Error(`Cannot mix whole-file and scoped citations for the same source in one block: ${sourcePath}`);
+        }
+        const buffer = await this.scanner.readFile(sourcePath);
+        if (!buffer) throw new Error(`Citation disappeared: ${sourcePath}`);
+        const value = hash(buffer);
+        if (value !== (source.content_hash ?? sources.get(sourcePath)!.content_hash)) throw new Error(`Citation changed. Re-read source: ${sourcePath}`);
+        incomingWhole.add(sourcePath);
+        verifiedCitations.set(sourcePath, value);
+      }
+      for (const sourcePath of incomingWhole) {
+        dependencies.set(sourcePath, verifiedCitations.get(sourcePath)!);
+        scopes.delete(sourcePath);
+      }
+      for (const [sourcePath, list] of incomingScoped) {
+        if (options?.mergeCitations && dependencies.has(sourcePath) && !scopes.has(sourcePath)) {
+          throw new Error(`Cannot mix whole-file and scoped citations for the same source in one block: ${sourcePath}`);
+        }
+        dependencies.set(sourcePath, verifiedCitations.get(sourcePath)!);
+        const merged = options?.mergeCitations ? [...(scopes.get(sourcePath) ?? [])] : [];
+        for (const item of list) {
+          const key = `${item.kind}:${item.anchor_hash}`;
+          const existingIndex = merged.findIndex(entry => `${entry.kind}:${entry.anchor_hash}` === key);
+          if (existingIndex >= 0) merged[existingIndex] = item;
+          else merged.push(item);
+        }
+        scopes.set(sourcePath, merged);
+      }
+      const totalScopes = [...scopes.values()].reduce((sum, list) => sum + list.length, 0);
+      if (totalScopes > 500) throw new Error("Too many scoped citations in one block (max 500)");
       if (citedSources !== undefined) state.sources = { ...state.sources, ...Object.fromEntries(verifiedCitations) };
       const content_hash = hash(bytes);
       const managed_hash = options?.managedHash ?? stored?.managed_hash;
       const compiled_source = options?.compiledSource === null ? undefined : (options?.compiledSource ?? stored?.compiled_source);
       const compiled_source_hash = options?.compiledSourceHash === null ? undefined : (options?.compiledSourceHash ?? stored?.compiled_source_hash);
       const nextBase = id === undefined ? Object.fromEntries(dependencies) : base;
-      if (id !== undefined) sections.set(id, { hash: blockHash!, sources: Object.fromEntries(dependencies) });
+      const nextBaseScopes = id === undefined ? toSourceScopes(scopes) : baseScopes;
+      if (id !== undefined) {
+        const sectionScopes = toSourceScopes(scopes);
+        sections.set(id, {
+          hash: blockHash!,
+          sources: Object.fromEntries(dependencies),
+          ...(sectionScopes ? { source_scopes: sectionScopes } : {}),
+        });
+      }
       state.pages[path] = {
         hash: content_hash, sources: Object.fromEntries([...Object.entries(nextBase), ...[...sections.values()].flatMap(section => Object.entries(section.sources))]),
+        ...(nextBaseScopes ? { source_scopes: nextBaseScopes } : {}),
         ...(managed_hash ? { managed_hash } : {}),
         ...(compiled_source ? { compiled_source } : {}),
         ...(compiled_source && compiled_source_hash ? { compiled_source_hash } : {}),
@@ -487,7 +561,7 @@ export class LinkIndex {
       }
     }
     const sourceNotes = course.notes.filter(isSource);
-    const sourceHashes = new Map(sourceNotes.map(note => [note.path, note.content_hash]));
+    const sourceMap = new Map(sourceNotes.map(note => [note.path, note]));
     const linked = new Set<string>();
     const verified = new Set<string>();
     const stale = new Set<string>();
@@ -496,18 +570,18 @@ export class LinkIndex {
       const accessible = reachable.has(note.path);
       if (accessible) {
         for (const link of outgoing.get(note.path) ?? []) {
-          if (link.path && !link.embed && !link.broken && sourceHashes.has(link.path)) linked.add(link.path);
+          if (link.path && !link.embed && !link.broken && sourceMap.has(link.path)) linked.add(link.path);
         }
       }
-      for (const [path, value] of pageDependencies(course.state.pages[note.path])) {
-        if (!sourceHashes.has(path)) continue;
-        const status = !accessible ? unreachable : sourceHashes.get(path) === value ? verified : stale;
-        status.add(path);
+      for (const dep of resolvePageDependencies(course, course.state.pages[note.path], sourceMap)) {
+        if (!sourceMap.has(dep.path)) continue;
+        const status = !accessible ? unreachable : dep.status === "current" ? verified : stale;
+        status.add(dep.path);
       }
     }
     const covered = { verified_sources: [], stale_sources: [], unreachable_sources: [], linked_only_sources: [], uncovered_sources: [] } as Record<
       "verified_sources" | "stale_sources" | "unreachable_sources" | "linked_only_sources" | "uncovered_sources", string[]>;
-    for (const path of [...sourceHashes.keys()].sort()) {
+    for (const path of [...sourceMap.keys()].sort()) {
       const status = verified.has(path) ? "verified_sources" : stale.has(path) ? "stale_sources" : unreachable.has(path) ? "unreachable_sources" :
         linked.has(path) ? "linked_only_sources" : "uncovered_sources";
       covered[status].push(path);
@@ -593,26 +667,26 @@ export class LinkIndex {
         if (wikiNodePaths.has(link.path)) {
           const key = `${note.path}\0${link.path}`;
           if (!navEdges.has(key)) navEdges.set(key, { from: note.path, to: link.path, kind: "navigates" });
-        } else if (sourceHashes.has(link.path)) {
+        } else if (sourceMap.has(link.path)) {
           const key = `${note.path}\0${link.path}`;
           if (!linkSourceEdges.has(key)) linkSourceEdges.set(key, { from: note.path, to: link.path, kind: "links-source" });
         }
       }
-      for (const [depPath, depHash] of pageDependencies(course.state.pages[note.path])) {
-        const status: CitationEdgeStatus = !sourceHashes.has(depPath) ? "missing" : sourceHashes.get(depPath) === depHash ? "current" : "stale";
-        if (status === "missing" && !nodes.has(depPath)) {
-          nodes.set(depPath, {
-            path: depPath,
-            label: basename(depPath).replace(/\.md$/i, ""),
+      for (const dep of resolvePageDependencies(course, course.state.pages[note.path], sourceMap)) {
+        const status: CitationEdgeStatus = dep.status;
+        if (status === "missing" && !nodes.has(dep.path)) {
+          nodes.set(dep.path, {
+            path: dep.path,
+            label: basename(dep.path).replace(/\.md$/i, ""),
             kind: "missing-source",
             status: "missing",
             broken_links: 0,
           });
         }
-        const key = `${note.path}\0${depPath}`;
+        const key = `${note.path}\0${dep.path}`;
         let entry = citeEdges.get(key);
         if (!entry) {
-          entry = { from: note.path, to: depPath, statuses: new Set() };
+          entry = { from: note.path, to: dep.path, statuses: new Set() };
           citeEdges.set(key, entry);
         }
         entry.statuses.add(status);

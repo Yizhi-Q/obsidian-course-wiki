@@ -1,5 +1,6 @@
 import { exceedsCharacterLimit } from "./bytes.ts";
 import { basename } from "./vault-path.ts";
+import type { CitationReason, CitationScopeKind } from "./citation-scope.ts";
 import { evidenceId } from "./evidence-reader.ts";
 import { headingAt, normalize } from "./markdown-parser.ts";
 import type { Note, Role } from "./vault-scanner.ts";
@@ -29,6 +30,9 @@ export interface CitedSource {
   path: string;
   status: "current" | "stale" | "missing";
   cited_hash: string;
+  scope?: CitationScopeKind;
+  section_id?: string;
+  reason?: CitationReason;
   location?: CitationLocation;
   latest?: CitationLocation;
 }

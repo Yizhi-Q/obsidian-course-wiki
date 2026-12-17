@@ -14,12 +14,14 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { NodeVaultStore } from "../cli/vault-store.mts";
 import { readHttpJson, requestHttp } from "../cli/http-client.mts";
+import { decodeEvidence, evidenceId } from "../src/core/evidence-reader.ts";
+import type { CitedSource } from "../src/core/search-engine.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
 import { hash } from "../src/core/bytes.ts";
 import { HttpMcp, type HttpRuntime } from "../src/mcp/http.ts";
 import { bridgeRoot, pathHeader } from "../src/mcp/config.ts";
 import { Protocol } from "../src/mcp/protocol.ts";
-import { emptyVault, fixture, lecture } from "./fixture.ts";
+import { emptyVault, fixture, lecture, original } from "./fixture.ts";
 
 const runtime: HttpRuntime = {
   timingSafeEqual,
@@ -468,34 +470,51 @@ void test("MCP outputSchema is gated by negotiated protocol version and validate
   assert.equal(callOld.result.structuredContent, undefined);
   assert.ok(Array.isArray((JSON.parse(callOld.result.content[0].text) as { items: unknown[] }).items));
 
-  // 2025-06-18 and 2025-11-25 advertise outputSchema on all 7 structured tools (not wiki_read_table)
-  const listNew = await protocol.handle({ jsonrpc: "2.0", id: 3, method: "tools/list" }, "2025-11-25") as {
-    result: { tools: { name: string; outputSchema?: Record<string, unknown> }[] };
-  };
-  const schemaByName = new Map(listNew.result.tools.map(tool => [tool.name, tool.outputSchema]));
-  assert.equal(schemaByName.get("wiki_read_table"), undefined);
-  const ajv = new Ajv();
-  const checkCall = async (name: string, args: Record<string, unknown>) => {
-    const schema = schemaByName.get(name);
-    assert.ok(schema, `${name} should declare outputSchema`);
-    const validate = ajv.compile(schema);
-    const res = await protocol.handle({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name, arguments: args } }, "2025-11-25") as {
-      result: { isError?: boolean; structuredContent: unknown };
-    };
-    assert.equal(res.result.isError, undefined, `${name} returned error`);
-    assert.ok(validate(res.result.structuredContent), `${name} output failed schema: ${JSON.stringify(validate.errors)}`);
-    return res.result.structuredContent;
-  };
+  const evidence = await wiki.reader.table({ path: lecture, table_index: 1 });
+  assert.ok("evidence_id" in evidence && evidence.evidence_id);
+  await wiki.writePage("DEMO101", "Structured.md", "# Structured proof", [
+    { evidence_id: evidence.evidence_id, scope: "table" },
+  ], null);
+  const oldSearch = await protocol.handle({ jsonrpc: "2.0", id: 3, method: "tools/call", params: {
+    name: "wiki_search", arguments: { query: "Structured proof", role: "wiki" },
+  } }, "2025-03-26") as { result: { content: { text: string }[]; structuredContent?: unknown } };
+  assert.equal(oldSearch.result.structuredContent, undefined);
+  assert.equal((JSON.parse(oldSearch.result.content[0].text) as { items: { cited_sources: CitedSource[] }[] })
+    .items[0].cited_sources[0].scope, "table");
 
-  await checkCall("wiki_list_courses", {});
-  await checkCall("wiki_scan_changes", {});
-  await checkCall("wiki_scan_changes", { course: "DEMO101" });
-  await checkCall("wiki_search", { query: "ViT" });
-  await checkCall("wiki_read_evidence", { path: lecture, line_start: 1, line_end: 5 });
-  await checkCall("wiki_read_evidence", { path: "DEMO101/NoSuch.md" }); // freshness: gone
-  await checkCall("wiki_related", { path: lecture });
-  await checkCall("wiki_write_page", { course: "DEMO101", relative_path: "Check.md", content: "# Check", expected_page_hash: null, cited_sources: [lecture] });
-  await checkCall("wiki_verify", { course: "DEMO101" });
+  for (const version of ["2025-06-18", "2025-11-25"]) {
+    const listNew = await protocol.handle({ jsonrpc: "2.0", id: 4, method: "tools/list" }, version) as {
+      result: { tools: { name: string; outputSchema?: Record<string, unknown> }[] };
+    };
+    const schemaByName = new Map(listNew.result.tools.map(tool => [tool.name, tool.outputSchema]));
+    assert.equal([...schemaByName.values()].filter(Boolean).length, 7);
+    assert.equal(schemaByName.get("wiki_read_table"), undefined);
+    const ajv = new Ajv();
+    const checkCall = async (name: string, args: Record<string, unknown>) => {
+      const schema = schemaByName.get(name);
+      assert.ok(schema, `${name} should declare outputSchema`);
+      const validate = ajv.compile(schema);
+      const res = await protocol.handle({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name, arguments: args } }, version) as {
+        result: { isError?: boolean; structuredContent: unknown };
+      };
+      assert.equal(res.result.isError, undefined, `${name} returned error`);
+      assert.ok(validate(res.result.structuredContent), `${name} output failed schema: ${JSON.stringify(validate.errors)}`);
+      return res.result.structuredContent;
+    };
+
+    await checkCall("wiki_list_courses", {});
+    await checkCall("wiki_scan_changes", {});
+    await checkCall("wiki_scan_changes", { course: "DEMO101" });
+    const search = await checkCall("wiki_search", { query: "Structured proof", role: "wiki" }) as
+      { items: { cited_sources: CitedSource[] }[] };
+    assert.equal(search.items[0].cited_sources[0].location?.table_index, 1);
+    await checkCall("wiki_read_evidence", { path: lecture, line_start: 1, line_end: 5 });
+    await checkCall("wiki_read_evidence", { path: "DEMO101/NoSuch.md" });
+    await checkCall("wiki_related", { path: lecture });
+    await checkCall("wiki_write_page", { course: "DEMO101", relative_path: version + ".md", content: "# Check",
+      expected_page_hash: null, cited_sources: [{ evidence_id: evidence.evidence_id, scope: "table" }] });
+    await checkCall("wiki_verify", { course: "DEMO101" });
+  }
 });
 
 void test("headless stdio accepts --course . for root evidence, tables, links and Wiki writes", async t => {
@@ -567,3 +586,122 @@ void test("packed npm CLI runs the demo vault from a clean installation", { time
   assert.ok((replies[1].result as { tools: { name: string }[] }).tools.some(tool => tool.name === "wiki_search"));
   assert.ok((replies[2].result as { structuredContent: { items: unknown[] } }).structuredContent.items.length);
 });
+
+for (const route of ["HTTP", "stdio standalone", "stdio bridge"]) {
+  void test(`${route} registers scoped MCP citations, validates requests, and reports relocated and stale evidence`, async t => {
+    const data = await fixture();
+    t.after(data.close);
+    const store = new NodeVaultStore(data.root, "Scoped transport fixture");
+    const wiki = new CourseWiki(store);
+    let writeEnabled = true;
+    const http = new HttpMcp(new Protocol(wiki, () => writeEnabled),
+      hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")), runtime);
+    if (route !== "stdio standalone") {
+      await http.start(0);
+      t.after(() => http.stop());
+    }
+    let client: Client;
+    if (route === "HTTP") {
+      client = new Client(identity);
+      t.after(() => client.close());
+      await client.connect(new StreamableHTTPClientTransport(new URL(http.url!)));
+    } else {
+      const args = route === "stdio bridge"
+        ? ["--port", new URL(http.url!).port]
+        : ["--standalone"];
+      const stdio = startStdio(t, data.root, [...args, "--allow-write"]);
+      client = stdio.client;
+      await client.connect(stdio.transport);
+    }
+
+    const call = async <T>(name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, undefined, JSON.stringify(result.content));
+      return result.structuredContent as T;
+    };
+    const callError = async (args: Record<string, unknown>, pattern: RegExp) => {
+      const result = await client.callTool({ name: "wiki_write_page", arguments: args });
+      assert.equal(result.isError, true);
+      assert.match(JSON.stringify(result.content), pattern);
+    };
+    const search = async (query: string, role: string) => (await call<{
+      items: { evidence_id: string; obsidian_uri: string; cited_sources?: CitedSource[] }[];
+    }>("wiki_search", { query, role, mode: "exact", course: "DEMO101" })).items[0];
+
+    const catalog = await client.listTools();
+    assert.equal(catalog.tools.length, 8);
+    const writerSchema = catalog.tools.find(tool => tool.name === "wiki_write_page")!.inputSchema;
+    const validate = new Ajv().compile(writerSchema);
+    const { evidence_id } = await search("| Swin | 98 | best |", "table");
+    const { evidence_id: headingId } = await call<{ evidence_id: string }>(
+      "wiki_read_evidence", { path: lecture, line_start: 8, line_end: 8 });
+    const reference = decodeEvidence(evidence_id);
+    const sectionId = "result-proof";
+    const args = { course: "DEMO101", relative_path: "Proof.md", content: "Transport proof marker",
+      section_id: sectionId, expected_page_hash: null };
+    const table = { evidence_id, scope: "table" };
+    const heading = { evidence_id: headingId, scope: "heading" };
+    for (const citation of [lecture, { path: lecture, content_hash: reference.content_hash }, table, heading]) {
+      assert.ok(validate({ ...args, cited_sources: [citation] }), JSON.stringify(validate.errors));
+    }
+    for (const invalid of [{ evidence_id }, { evidence_id, scope: "paragraph" }, { ...table, path: lecture }]) {
+      const bad = { ...args, cited_sources: [invalid] };
+      assert.equal(validate(bad), false);
+      await assert.rejects(client.callTool({ name: "wiki_write_page", arguments: bad }), /invalid tool arguments/i);
+    }
+    if (route === "stdio bridge") {
+      const hit = await search("ViT", "table");
+      assert.equal(new URL(hit.obsidian_uri).searchParams.get("vault"), "Scoped transport fixture");
+    }
+    await callError({ ...args, cited_sources: [{ ...table, evidence_id: "malformed" }] }, /Invalid evidence_id/);
+    const forged = evidenceId({ ...reference, line_start: 1, line_end: 1 });
+    await callError({ ...args, cited_sources: [{ ...table, evidence_id: forged }] }, /does not match the indexed Markdown table range/);
+    const wrongTableIndex = evidenceId({ ...reference, table_index: 2 });
+    await callError({ ...args, cited_sources: [{ ...heading, evidence_id: wrongTableIndex }] }, /does not match the indexed Markdown table range/);
+    await callError({ ...args, course: "DEMO202", cited_sources: [table] }, /indexed source in this course/);
+    if (route === "stdio standalone") {
+      const readOnly = startStdio(t, data.root, ["--standalone"]);
+      await readOnly.client.connect(readOnly.transport);
+      const result = await readOnly.client.callTool({ name: "wiki_write_page", arguments: { ...args, cited_sources: [table] } });
+      assert.equal(result.isError, true);
+      assert.match(JSON.stringify(result.content), /read.only|disabled/i);
+    } else {
+      writeEnabled = false;
+      await callError({ ...args, cited_sources: [table] }, /read.only|disabled/i);
+      writeEnabled = true;
+    }
+
+    const page = await call<{ path: string }>("wiki_write_page", { ...args, cited_sources: [table, heading] });
+    await call("wiki_write_page", { course: "DEMO101", relative_path: "00 - DEMO101 Wiki Index.md", content: "[[Proof]]" });
+    const initial = (await search(args.content, "wiki")).cited_sources!;
+    assert.deepEqual(initial.map(item => [item.scope, item.section_id, item.status]),
+      [["table", sectionId, "current"], ["heading", sectionId, "current"]]);
+    assert.equal(initial[0].location?.table_index, 1);
+    assert.equal(initial[0].location?.line_start, 12);
+    const moved = original.replace("# Vision", "New introductory lines\n\n# Vision");
+    await data.write(lecture, moved);
+    await wiki.refresh(true);
+    const relocated = await call<{ modified: string[]; source_changed: string[] }>("wiki_scan_changes", { course: "DEMO101" });
+    assert.deepEqual(relocated.modified, [lecture]);
+    assert.deepEqual(relocated.source_changed, []);
+    const afterMove = (await search(args.content, "wiki")).cited_sources!;
+    assert.equal(afterMove[0].location?.line_start, 14);
+    assert.notEqual(afterMove[0].location?.evidence_id, initial[0].location?.evidence_id);
+
+    await data.write(lecture, moved.replace("| Swin | 98 |", "| Swin | 97 |"));
+    await wiki.refresh(true);
+    const changes = await call<{ modified: string[]; source_changed: string[] }>("wiki_scan_changes", { course: "DEMO101" });
+    assert.deepEqual(changes.modified, [lecture]);
+    assert.deepEqual(changes.source_changed, [page.path]);
+    const changed = (await search(args.content, "wiki")).cited_sources!;
+    assert.deepEqual(changed.map(item => [item.scope, item.status, item.reason]),
+      [["table", "stale", "content_changed"], ["heading", "stale", "content_changed"]]);
+    assert.equal(changed[0].location, undefined);
+    assert.equal(changed[0].latest?.line_start, 14);
+    assert.notEqual(changed[0].latest?.evidence_id, afterMove[0].location?.evidence_id);
+    const report = await call<{ stale_pages: string[]; stale_sources: string[] }>("wiki_verify", { course: "DEMO101" });
+    assert.deepEqual(report.stale_pages, [page.path]);
+    assert.deepEqual(report.stale_sources, [lecture]);
+    await callError({ ...args, relative_path: "Expired.md", cited_sources: [table] }, /Citation changed/);
+  });
+}

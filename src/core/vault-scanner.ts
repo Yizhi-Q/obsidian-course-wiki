@@ -2,6 +2,7 @@ import { decode, hash } from "./bytes.ts";
 import { basename, coursePrefix, relativePath, rootWikiDirectory, vaultRootId, wikiDirectory } from "./vault-path.ts";
 import type { VaultStore } from "./vault-store.ts";
 import { normalize, parseMarkdown, type ParsedMarkdown } from "./markdown-parser.ts";
+import { resolvePageDependencies, type SourceScopes, type StoredScope } from "./citation-scope.ts";
 
 export const defaultExclusions = ["*assets", "tmp", "output", "Unlinked attachments"];
 export const stateName = ".wiki_state.json";
@@ -50,14 +51,21 @@ export interface Note {
   parsed: ParsedMarkdown;
 }
 
+export interface StoredSection {
+  hash: string;
+  sources: Record<string, string>;
+  source_scopes?: SourceScopes;
+}
+
 export interface StoredPage {
   hash: string;
   sources: Record<string, string>;
+  source_scopes?: SourceScopes;
   managed_hash?: string;
   compiled_source?: string;
   compiled_source_hash?: string;
   base_sources?: Record<string, string>;
-  sections?: Record<string, { hash: string; sources: Record<string, string> }>;
+  sections?: Record<string, StoredSection>;
 }
 
 export const validSectionId = (id: string) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(id);
@@ -147,11 +155,36 @@ export class VaultScanner {
     const data = JSON.parse(decode(raw)) as WikiState;
     const validHashes = (record: unknown) => record && typeof record === "object" && !Array.isArray(record) &&
       Object.values(record).every(value => typeof value === "string" && sha.test(value));
+    const validScope = (item: unknown): item is StoredScope => {
+      if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).length !== 3) return false;
+      const scope = item as StoredScope;
+      return (scope.kind === "heading" || scope.kind === "table") &&
+        typeof scope.anchor_hash === "string" && sha.test(scope.anchor_hash) &&
+        typeof scope.range_hash === "string" && sha.test(scope.range_hash);
+    };
+    const validScopes = (scopes: unknown): scopes is SourceScopes => {
+      if (!scopes || typeof scopes !== "object" || Array.isArray(scopes)) return false;
+      let total = 0;
+      for (const entries of Object.values(scopes as Record<string, unknown>)) {
+        if (!Array.isArray(entries) || !entries.length || entries.length > 500) return false;
+        const seen = new Set<string>();
+        for (const item of entries) {
+          if (!validScope(item)) return false;
+          const key = `${item.kind}:${item.anchor_hash}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          if (++total > 500) return false;
+        }
+      }
+      return true;
+    };
     const validSections = (sections: StoredPage["sections"]) => sections && typeof sections === "object" && !Array.isArray(sections) &&
       Object.entries(sections).every(([id, section]) => validSectionId(id) && section && typeof section.hash === "string" &&
-        sha.test(section.hash) && validHashes(section.sources));
+        sha.test(section.hash) && validHashes(section.sources) &&
+        (section.source_scopes === undefined || validScopes(section.source_scopes)));
     if (data?.version !== 1 || !validHashes(data.sources) || !data.pages || typeof data.pages !== "object" ||
       Array.isArray(data.pages) || !Object.values(data.pages).every(page => page && typeof page.hash === "string" && sha.test(page.hash) && validHashes(page.sources) &&
+        (page.source_scopes === undefined || validScopes(page.source_scopes)) &&
         (page.managed_hash === undefined || (typeof page.managed_hash === "string" && sha.test(page.managed_hash))) &&
         (page.compiled_source === undefined || (typeof page.compiled_source === "string" && Boolean(page.compiled_source))) &&
         (page.compiled_source_hash === undefined || (typeof page.compiled_source_hash === "string" && sha.test(page.compiled_source_hash) && page.compiled_source !== undefined)) &&
@@ -170,17 +203,41 @@ export class VaultScanner {
       return Object.fromEntries(normalized);
     };
     const sources = (entries: WikiState["sources"]) => normalizeKeys(entries, coursePrefix(course), value => value);
+    const scopes = (entries: SourceScopes, ownerSources: Record<string, string>) => {
+      const normalized = normalizeKeys(entries, coursePrefix(course), items => items.map(item => ({ ...item })));
+      for (const key of Object.keys(normalized)) {
+        if (!hasOwn(ownerSources, key)) throw new Error(`Invalid Wiki state scope source: ${key}`);
+      }
+      return normalized;
+    };
     return {
       version: 1,
       sources: sources(data.sources),
-      pages: normalizeKeys(data.pages, wikiPrefix, page => ({
-        ...page, sources: sources(page.sources),
-        ...(page.compiled_source ? { compiled_source: Object.keys(sources({ [page.compiled_source]: page.hash }))[0] } : {}),
-        ...(page.sections ? {
-          base_sources: sources(page.base_sources!),
-          sections: Object.fromEntries(Object.entries(page.sections).map(([id, section]) => [id, { ...section, sources: sources(section.sources) }])),
-        } : {}),
-      })),
+      pages: normalizeKeys(data.pages, wikiPrefix, page => {
+        const normalizedSources = sources(page.sources);
+        const normalizedBase = page.sections ? sources(page.base_sources!) : normalizedSources;
+        const normalizedPageScopes = page.source_scopes ? scopes(page.source_scopes, normalizedBase) : undefined;
+        const { source_scopes: _dropPageScopes, ...pageRest } = page;
+        return {
+          ...pageRest,
+          sources: normalizedSources,
+          ...(normalizedPageScopes && Object.keys(normalizedPageScopes).length ? { source_scopes: normalizedPageScopes } : {}),
+          ...(page.compiled_source ? { compiled_source: Object.keys(sources({ [page.compiled_source]: page.hash }))[0] } : {}),
+          ...(page.sections ? {
+            base_sources: normalizedBase,
+            sections: Object.fromEntries(Object.entries(page.sections).map(([id, section]) => {
+              const sectionSources = sources(section.sources);
+              const sectionScopes = section.source_scopes ? scopes(section.source_scopes, sectionSources) : undefined;
+              const { source_scopes: _drop, ...rest } = section;
+              return [id, {
+                ...rest,
+                sources: sectionSources,
+                ...(sectionScopes && Object.keys(sectionScopes).length ? { source_scopes: sectionScopes } : {}),
+              }];
+            })),
+          } : {}),
+        };
+      }),
     };
   }
 
@@ -347,14 +404,15 @@ export const isSource = (note: Note) => note.role !== "map" && note.role !== "wi
 
 export function pageChanges(course: Course) {
   const hashes = new Map(course.notes.map(note => [note.path, note.content_hash]));
+  const sourceNotes = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
   const source_changed: string[] = [];
   const page_edited: string[] = [];
   for (const [path, page] of Object.entries(course.state.pages)) {
     const current = hashes.get(path);
     if (!current) continue;
     if (current !== page.hash) page_edited.push(path);
-    if (pageDependencies(page).some(([source, value]) => hashes.get(source) !== value) ||
-      Boolean(page.compiled_source && page.compiled_source_hash && hashes.get(page.compiled_source) !== page.compiled_source_hash)) {
+    if (resolvePageDependencies(course, page, sourceNotes).some(dep => dep.status !== "current") ||
+      Boolean(page.compiled_source && page.compiled_source_hash && sourceNotes.get(page.compiled_source)?.content_hash !== page.compiled_source_hash)) {
       source_changed.push(path);
     }
   }

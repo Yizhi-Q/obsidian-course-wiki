@@ -1,7 +1,8 @@
 import type { VaultStore } from "./vault-store.ts";
+import { resolvePageDependencies, resolveScope, type StoredScope } from "./citation-scope.ts";
 import { EvidenceReader } from "./evidence-reader.ts";
 import { SearchEngine, tagKey, type CitedSource, type SearchInput } from "./search-engine.ts";
-import { scanChanges, pageDependencies, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
+import { isSource, scanChanges, pageDependencies, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
 import { LinkIndex, WikiManager, type Citation, type NativeLinks, type WriteOptions } from "./wiki-manager.ts";
 import { normalize } from "./markdown-parser.ts";
 import { basename, relativeLink, wikiDirectory } from "./vault-path.ts";
@@ -16,6 +17,7 @@ export class CourseWiki {
   private stale = new Set<string>();
   private staleByCourse = new Map<string, string[]>();
   private links?: LinkIndex;
+  private readonly citationScopes = new WeakMap<CitedSource, StoredScope>();
   private lastScan = 0;
   private queue = Promise.resolve();
 
@@ -156,6 +158,27 @@ export class CourseWiki {
     return this.engine.location(note, start, target?.line_end ?? start);
   }
 
+  hasDuplicateHeading(path: string, heading: string) {
+    const note = this.notes.get(path);
+    if (!note) return false;
+    const target = normalize(heading);
+    return note.parsed.headings.filter(item => normalize(item.title) === target).length > 1;
+  }
+
+  scopeForCitation(citation: CitedSource) {
+    return this.citationScopes.get(citation);
+  }
+
+  resolveScopedLocation(path: string, scope: StoredScope) {
+    const note = this.notes.get(path);
+    if (!note || !isSource(note)) return { status: "missing" as const, reason: "source_missing" as const, location: undefined };
+    const resolution = resolveScope(note, scope);
+    const location = resolution.line_start !== undefined && resolution.line_end !== undefined
+      ? this.engine.location(note, resolution.line_start, resolution.line_end, resolution.table_index)
+      : undefined;
+    return { ...resolution, location };
+  }
+
   noteContext(path: string) {
     const note = this.notes.get(path);
     if (!note) return undefined;
@@ -176,25 +199,61 @@ export class CourseWiki {
 
   private citedSources(page: Note): CitedSource[] {
     const course = this.findCourse(page.course);
+    const sourceNotes = new Map(course.notes.filter(isSource).map(note => [note.path, note]));
     const seen = new Set<string>();
     const results: CitedSource[] = [];
-    for (const [path, cited_hash] of pageDependencies(course.state.pages[page.path])) {
-      const key = JSON.stringify([path, cited_hash]);
+    for (const dep of resolvePageDependencies(course, course.state.pages[page.path], sourceNotes)) {
+      const key = JSON.stringify([
+        dep.path,
+        dep.section_id ?? null,
+        dep.scope?.kind ?? null,
+        dep.scope?.anchor_hash ?? null,
+        dep.scope?.range_hash ?? null,
+        dep.cited_hash,
+      ]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const note = this.notes.get(path);
-      if (!note) { results.push({ path, cited_hash, status: "missing" }); continue; }
+      const base = {
+        path: dep.path,
+        cited_hash: dep.cited_hash,
+        ...(dep.scope ? { scope: dep.scope.kind } : {}),
+        ...(dep.section_id ? { section_id: dep.section_id } : {}),
+      };
+      if (dep.status === "missing") {
+        const item: CitedSource = { ...base, status: "missing", ...(dep.scope ? { reason: "source_missing" } : {}) };
+        if (dep.scope) this.citationScopes.set(item, dep.scope);
+        results.push(item);
+        continue;
+      }
+      const note = sourceNotes.get(dep.path)!;
+      if (dep.scope) {
+        const location = dep.line_start !== undefined && dep.line_end !== undefined
+          ? this.engine.location(note, dep.line_start, dep.line_end, dep.table_index)
+          : undefined;
+        const item: CitedSource = dep.status === "current"
+          ? { ...base, status: "current", location }
+          : {
+            ...base,
+            status: "stale",
+            ...(dep.reason ? { reason: dep.reason } : {}),
+            ...(location ? { latest: location } : {}),
+          };
+        this.citationScopes.set(item, dep.scope);
+        results.push(item);
+        continue;
+      }
       const anchor = page.parsed.links.find(link => {
         if (!(link.heading || link.block) || !link.target) return false;
         const resolved = this.native?.destination(link, page.path);
-        if (resolved) return resolved === path;
+        if (resolved) return resolved === dep.path;
         const target = /\.md$/i.test(link.target) ? link.target : link.target + ".md";
-        if (target.replace(/^\/+/, "") === path || relativeLink(page.path, target) === path) return true;
-        return target === basename(path) && !course.notes.some(other => other.path !== path && basename(other.path) === target);
+        if (target.replace(/^\/+/, "") === dep.path || relativeLink(page.path, target) === dep.path) return true;
+        return target === basename(dep.path) && !course.notes.some(other => other.path !== dep.path && basename(other.path) === target);
       });
-      const location = this.sourceLocation(path, anchor?.heading, anchor?.block)!;
-      results.push(note.content_hash === cited_hash ? { path, cited_hash, status: "current", location } :
-        { path, cited_hash, status: "stale", latest: location });
+      const location = this.sourceLocation(dep.path, anchor?.heading, anchor?.block)!;
+      results.push(dep.status === "current"
+        ? { ...base, status: "current", location }
+        : { ...base, status: "stale", latest: location });
     }
     return results;
   }
