@@ -99,6 +99,8 @@ Open **Evidence Wiki MCP: Open sidebar** (or assign a hotkey to **Evidence Wiki 
 - **Evidence Provenance Graph (Main Pane)**: Use **View graph**, **Trace this note**, or **Open evidence graph for current folder** to explore the layered `Index → Concept Pages → Source Notes` graph. Select a node to see its direct **Citation details** alongside its upstream and downstream connections. Opening evidence keeps the graph tab open. Large graphs paginate neighbors and stack vertically on mobile.
 - **Custom Nested Folders**: Open **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** to choose specific roots, preview note counts and Wiki paths, and click **Apply indexed folders**.
 
+In **1.6.0**, citation review lists preserve expanded batches as source edits refresh the results. On Desktop, opening a citation from **This note**, **Check wiki**, or the graph selects its Markdown lines in a new Source mode tab.
+
 When issues exist, **Review prompt** prepares a draft request for your MCP assistant. It includes all pending citations for the selected note, graph node, or folder report, including rows beyond the first 20. Review the suggested changes before authorizing writes. Run **Check wiki** again to confirm the result.
 
 ---

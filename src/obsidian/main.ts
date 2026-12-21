@@ -353,7 +353,7 @@ export default class CourseWikiPlugin extends Plugin {
     return testMcp(mcpUrl, vaultHash, runtime.probeRequest(mcpUrl, this.settings.token));
   }
 
-  async jump(path: string, location: CitationLocation, search?: SearchInput, storedScope?: StoredScope) {
+  async jump(path: string, location: CitationLocation, search?: SearchInput, storedScope?: StoredScope, newTab = false) {
     const wiki = this.wiki;
     const current = await wiki.scanner.readFile(path);
     if (!current) { new Notice("Source note has moved or been deleted"); return; }
@@ -388,16 +388,16 @@ export default class CourseWikiPlugin extends Plugin {
         new Notice("Source changed. Opened the latest indexed location.");
       }
     }
-    await this.openNote(path, location.line_start, location.line_end);
+    await this.openNote(path, location.line_start, location.line_end, newTab);
   }
 
-  openNote(path: string, start?: number, end = start) {
+  openNote(path: string, start?: number, end = start, newTab = false) {
     this.noteQueue = this.noteQueue.then(async () => {
       if (this.disposed) return;
       const file = this.app.vault.getAbstractFileByPath(path);
       if (!(file instanceof TFile)) { new Notice("Source note has moved or been deleted"); return; }
       const recent = this.app.workspace.getMostRecentLeaf(this.app.workspace.rootSplit);
-      const leaf = recent && recent.view.getViewType() !== graphType ? recent : this.app.workspace.getLeaf("tab");
+      const leaf = !newTab && recent && recent.view.getViewType() !== graphType ? recent : this.app.workspace.getLeaf("tab");
       // Selecting a table in Live Preview can make Obsidian reformat and save it.
       await leaf.openFile(file, start === undefined ? { active: true } :
         { active: true, state: { mode: "source", source: true }, eState: { line: start - 1 } });

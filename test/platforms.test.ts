@@ -1311,3 +1311,97 @@ void test("precise citation rows wrap at sidebar widths around 320px and buttons
   }
   assert.match(css, /\.is-mobile \.course-wiki button,[^{}]+\{ min-height: 44px; \}/);
 });
+
+void test("citation review groups append 20 rows and keep the revealed rows after consecutive edits", async () => {
+  const app = fixtureApp();
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context);
+  const plugin = new app.module.exports.default();
+  const pagePath = "DEMO101/Wiki/Bulk.md";
+  const statePath = "DEMO101/Wiki/.wiki_state.json";
+  const markdown = "# Bulk proof";
+  const citedHash = hash(app.files.get(lecture)!);
+  const sources = { [lecture]: citedHash };
+  const sections = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [
+    `proof-${String(i + 1).padStart(2, "0")}`, { hash: hash(markdown), sources },
+  ]));
+  await app.vault.createFolder("DEMO101/Wiki");
+  app.files.set(pagePath, new TextEncoder().encode(markdown));
+  app.files.set(statePath, new TextEncoder().encode(JSON.stringify({
+    version: 1, sources, pages: { [pagePath]: { hash: hash(markdown), sources, base_sources: sources, sections } },
+  })));
+  const edit = async (suffix: string) => {
+    await app.vault.modifyBinary(new TFile(lecture), new TextEncoder().encode(original + suffix).buffer);
+    app.flushTimers();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  try {
+    await plugin.onload();
+    await edit("\nFirst edit.");
+    await plugin.verify("DEMO101");
+    const root = app.sidebar.view!.contentEl;
+    const reviewGroup = (label: string) => {
+      const group = root.descendants().find(el => el.tag === "details" && el.descendants().some(child =>
+        (child.tag === "summary" || child.tag === "span") && child.text.startsWith(label)));
+      assert.ok(group, label);
+      return group;
+    };
+    const rows = (group: Element) => group.descendants().filter(el => el.hasClass("course-wiki-review-item"));
+    const button = (group: Element, text: string) => group.descendants().find(el => el.tag === "button" && el.text === text);
+    const report = () => reviewGroup("Citations needing review");
+    const context = () => reviewGroup("Needs review (");
+    for (const group of [report(), context()]) {
+      assert.equal(rows(group).length, 20);
+      button(group, "Show more (5 remaining)")!.click();
+      assert.equal(rows(group).length, 25);
+      assert.equal(button(group, "Show more (5 remaining)"), undefined);
+    }
+    assert.equal(report().descendants().filter(el => el.hasClass("course-wiki-review-title")).length, 1);
+    await edit("\nSecond edit.");
+    await edit("\nThird edit.");
+    assert.equal(rows(report()).length, 25);
+    assert.equal(rows(context()).length, 25);
+    assert.equal(report().descendants().filter(el => el.hasClass("course-wiki-review-title")).length, 1);
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
+  } finally { plugin.onunload(); }
+});
+
+void test("review prompt is read-only, local, and projects only permitted metadata for pending citations", async () => {
+  const app = fixtureApp();
+  runInNewContext(await readFile(new URL("../dist/main.js", import.meta.url), "utf8"), app.context);
+  const plugin = new app.module.exports.default();
+  const marker = "PRIVATE_BODY_AND_HEADING_MARKER";
+  const oldSource = original.replace("Metrics", marker);
+  app.files.set(lecture, new TextEncoder().encode(oldSource));
+  try {
+    await plugin.onload();
+    const table = await plugin.wiki.reader.table({ path: lecture, table_index: 1 });
+    assert.ok("evidence_id" in table && table.evidence_id);
+    const page = await plugin.wiki.writePage("DEMO101", "Prompt.md", "# PRIVATE_WIKI_BODY_MARKER", [lab], null);
+    await plugin.wiki.writePage("DEMO101", "Prompt.md", "PRIVATE_SECTION_BODY_MARKER", [
+      { evidence_id: table.evidence_id, scope: "table" },
+    ], page.content_hash, { section_id: "review-test" });
+    const changed = oldSource.replace("| ViT | 96", "| ViT | 97");
+    assert.notEqual(changed, oldSource);
+    await app.vault.modifyBinary(new TFile(lecture), new TextEncoder().encode(changed).buffer);
+    app.flushTimers();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await plugin.openSidebar();
+    app.setActiveFile(page.path);
+    const root = app.sidebar.view!.contentEl;
+    const button = root.descendants().find(el => el.tag === "button" && el.text === "Review prompt")!;
+    assert.ok(button);
+    button.click();
+    const prompt = root.descendants().find(el => el.options.attr?.["aria-label"] === "Citation review prompt")!;
+    assert.ok(prompt.selected && prompt.focused);
+    assert.equal(prompt.options.attr?.readonly, "true");
+    assert.deepEqual(JSON.parse(prompt.value.split("\n\n")[1]) as unknown, {
+      course: "DEMO101", citations: [
+        { page: page.path, source: lecture, section_id: "review-test", scope: "table", reason: "content_changed" },
+      ],
+    });
+    assert.doesNotMatch(prompt.value, /PRIVATE_|\/path\/to\/Vault|obsidian:\/\/|[a-f\d]{64}|demo-key/);
+    assert.ok(!prompt.value.includes(table.evidence_id));
+    assert.equal(app.requests.length, 0);
+    assert.deepEqual([...new Set(app.imports)], ["obsidian"]);
+  } finally { plugin.onunload(); }
+});

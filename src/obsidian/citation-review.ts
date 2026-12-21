@@ -80,7 +80,7 @@ function reviewItem(list: HTMLElement, owner: CourseWikiPlugin, item: CitationRe
   const row = list.createEl("li", { cls: `course-wiki-review-item ${tone}` });
   const { location, source, page, section_id, scope, reason, status } = item;
   const jump = () => {
-    if (location) void owner.jump(source, location, undefined, scope).catch(error => {
+    if (location) void owner.jump(source, location, undefined, scope, Platform.isDesktop).catch(error => {
       new Notice(`Could not open evidence: ${errorMessage(error)}`);
     });
   };
@@ -133,17 +133,24 @@ function reviewItem(list: HTMLElement, owner: CourseWikiPlugin, item: CitationRe
   else if (location && !registered) action("View evidence", source, jump);
 }
 
+const reviewPageSize = 20;
+
+export class ReviewPagination {
+  limit = reviewPageSize;
+}
+
 // Report items are sorted by page. Keep a partially displayed group when the next batch is appended.
 export function renderReviewList(
   container: HTMLElement, owner: CourseWikiPlugin, items: readonly CitationReviewEntry[], perspective: Perspective,
+  pagination = new ReviewPagination(),
 ) {
   const body = container.createDiv({ cls: "course-wiki-review-body" });
   const pager = container.createDiv({ cls: "course-wiki-review-pager" });
   let shown = 0;
   let page: string | undefined;
   let list: HTMLElement | undefined;
-  const showMore = () => {
-    for (const item of items.slice(shown, shown + 20)) {
+  const render = () => {
+    for (const item of items.slice(shown, pagination.limit)) {
       if (!list || (perspective === "report" && page !== item.page)) {
         page = item.page;
         if (perspective === "report") {
@@ -160,8 +167,11 @@ export function renderReviewList(
       const more = pager.createEl("button", {
         text: `Show more (${items.length - shown} remaining)`, attr: { type: "button" },
       });
-      more.addEventListener("click", showMore);
+      more.addEventListener("click", () => {
+        pagination.limit += reviewPageSize;
+        render();
+      });
     }
   };
-  showMore();
+  render();
 }

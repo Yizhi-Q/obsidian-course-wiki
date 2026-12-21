@@ -5,6 +5,7 @@ import { link, lstat, mkdir, readFile, rename, rm, symlink, unlink } from "node:
 import { join } from "node:path";
 import { test } from "node:test";
 import { NodeVaultStore } from "../cli/vault-store.mts";
+import { citationReviewIndex } from "../src/core/citation-review.ts";
 import { scopeIndex } from "../src/core/citation-scope.ts";
 import type { Citation } from "../src/core/wiki-manager.ts";
 import { CourseWiki } from "../src/core/course-wiki.ts";
@@ -1006,6 +1007,82 @@ function preciseResult(wiki: CourseWiki, query: string) {
   assert.deepEqual(wiki.noteContext(hit.path)?.sources, hit.cited_sources);
   return hit.cited_sources;
 }
+
+void test("citation review preserves independent statuses and filters by source, page, and issue", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  const other = "PRECISE/Other.md";
+  await data.write(precisePath, preciseText);
+  await data.write(other, "# Other");
+  const wiki = new CourseWiki(new NodeVaultStore(data.root));
+  await wiki.refresh();
+  const heading = await preciseCitation(wiki, "heading", 2);
+  const table = await preciseCitation(wiki, "table", 1);
+  const a = await wiki.writePage(preciseCourse, "A.md", "# A", [other, heading], null);
+  await wiki.writePage(preciseCourse, "A.md", "Managed proof", [table], a.content_hash, { section_id: "metrics" });
+  const b = await wiki.writePage(preciseCourse, "B.md", "# B", [precisePath], null);
+  await data.write(precisePath, preciseText.replace("| A | 17 |", "| A | 18 |"));
+  await wiki.refreshPaths([{ path: precisePath }]);
+
+  const all = wiki.citationReview(preciseCourse);
+  assert.deepEqual(all.summary, { total: 4, issues: 2, affectedPages: 2, affectedSources: 1 });
+  const source = wiki.citationReview(preciseCourse, { source: precisePath });
+  assert.deepEqual(source.items.map(item => [item.page, item.status]), [[a.path, "stale"], [b.path, "stale"], [a.path, "current"]]);
+  assert.deepEqual(wiki.noteContext(precisePath)?.citingReferences, source.items);
+  assert.deepEqual(wiki.noteContext(precisePath)?.citingPages, [a.path, b.path]);
+  const page = wiki.citationReview(preciseCourse, { page: a.path });
+  assert.deepEqual(wiki.noteContext(a.path)?.pageReferences, page.items);
+  assert.deepEqual(page.summary, { total: 3, issues: 1, affectedPages: 1, affectedSources: 1 });
+  const issues = wiki.citationReview(preciseCourse, { source: precisePath, page: a.path, issuesOnly: true });
+  assert.deepEqual(issues.summary, { total: 1, issues: 1, affectedPages: 1, affectedSources: 1 });
+  assert.deepEqual(issues.items.map(item => [item.scope?.kind, item.section_id, item.reason, item.location?.line_start]), [
+    ["table", "metrics", "content_changed", 7],
+  ]);
+  assert.deepEqual(wiki.citationReview(preciseCourse, { source: other, page: b.path }).items, []);
+  assert.deepEqual(wiki.citationReview(preciseCourse, { issuesOnly: true }).items, source.items.slice(0, 2));
+});
+
+void test("citation review reuses the index without reads and replaces it on note and state changes", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  await data.write(precisePath, preciseText);
+  const store = new NodeVaultStore(data.root);
+  let reads = 0;
+  const read = store.readFile.bind(store);
+  store.readFile = (path: string) => { reads++; return read(path); };
+  const wiki = new CourseWiki(store);
+  await wiki.refresh();
+  const heading = await preciseCitation(wiki, "heading", 2);
+  const table = await preciseCitation(wiki, "table", 1);
+  const page = await wiki.writePage(preciseCourse, "A.md", "# A", [heading, table], null);
+  const state = await readFile(join(data.root, preciseState), "utf8");
+  const snapshot = wiki.findCourse(preciseCourse);
+  const before = reads;
+  const index = citationReviewIndex(snapshot);
+  assert.equal(citationReviewIndex(snapshot), index);
+  assert.equal(wiki.citationReview(preciseCourse).summary.issues, 0);
+  assert.equal(wiki.noteContext(page.path)?.pageReferences.length, 2);
+  assert.equal(reads, before);
+
+  const changed = preciseText.replace("# First", "# Renamed").replace("| A | 17 |", "| A | 17 |\n\n| Model | Score |\n|---|---|\n| Other | 19 |");
+  await data.write(precisePath, changed);
+  await wiki.refreshPaths([{ path: precisePath }]);
+  assert.notEqual(citationReviewIndex(wiki.findCourse(preciseCourse)), index);
+  const issues = wiki.citationReview(preciseCourse, { issuesOnly: true }).items;
+  assert.deepEqual(issues.map(item => [item.reason, item.location]), [["anchor_missing", undefined], ["anchor_ambiguous", undefined]]);
+  assert.equal(await readFile(join(data.root, preciseState), "utf8"), state);
+
+  await data.write(preciseState, "{invalid");
+  await wiki.refreshCitationState(preciseCourse);
+  const degraded = wiki.citationReview(preciseCourse, { source: precisePath, issuesOnly: true });
+  assert.ok(degraded.state_error);
+  assert.deepEqual(degraded.items, []);
+  assert.deepEqual(degraded.summary, { total: 0, issues: 0, affectedPages: 0, affectedSources: 0 });
+  assert.equal(wiki.noteContext(page.path)?.stateError, degraded.state_error);
+  await data.write(preciseState, state);
+  await wiki.refreshCitationState(preciseCourse);
+  assert.deepEqual(wiki.citationReview(preciseCourse, { issuesOnly: true }).items, issues);
+});
 
 void test("legacy v1 state is read without migration and still tracks whole-file changes", async t => {
   const data = await emptyVault();

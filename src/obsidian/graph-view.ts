@@ -8,7 +8,7 @@ import {
 } from "../core/evidence-graph.ts";
 import type { CitationEdgeStatus, GraphEdge, GraphNode, GraphNodeStatus } from "../core/wiki-manager.ts";
 import { errorMessage } from "../mcp/protocol.ts";
-import { addReviewPrompt, renderReviewList } from "./citation-review.ts";
+import { addReviewPrompt, renderReviewList, ReviewPagination } from "./citation-review.ts";
 import type CourseWikiPlugin from "./main.ts";
 
 export const graphType = "course-wiki-graph";
@@ -82,6 +82,8 @@ export class EvidenceGraphView extends ItemView {
   private snapshot?: VerifySnapshot;
   private filter: GraphFilter = "all";
   private focusPath?: string;
+  private reviewFocus?: string;
+  private reviewPagination = new ReviewPagination();
   private neighborPage = 1;
   private loadSeq = 0;
 
@@ -377,6 +379,10 @@ export class EvidenceGraphView extends ItemView {
   private renderInspector(root: HTMLElement, projection: GraphProjection, snapshot: VerifySnapshot) {
     const panel = root.createDiv({ cls: "course-wiki-panel course-wiki-graph-inspector" });
     const focused = projection.focus ? snapshot.graph.nodes.find(node => node.path === projection.focus) : undefined;
+    if (this.reviewFocus !== focused?.path) {
+      this.reviewFocus = focused?.path;
+      this.reviewPagination = new ReviewPagination();
+    }
     if (!focused) {
       panel.createDiv({
         cls: "course-wiki-muted",
@@ -473,7 +479,7 @@ export class EvidenceGraphView extends ItemView {
     if (references.length) {
       const details = panel.createDiv({ cls: "course-wiki-graph-details" });
       details.createEl("h4", { text: `Citation details (${references.length})` });
-      renderReviewList(details, this.owner, references, isSource ? "source" : "wiki");
+      renderReviewList(details, this.owner, references, isSource ? "source" : "wiki", this.reviewPagination);
     }
   }
 }

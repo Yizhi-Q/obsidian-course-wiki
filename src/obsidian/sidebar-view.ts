@@ -8,7 +8,7 @@ import type { CourseWiki } from "../core/course-wiki.ts";
 import type { SearchHit, SearchInput } from "../core/search-engine.ts";
 import { missingStdioEntry } from "../mcp/config.ts";
 import { errorMessage } from "../mcp/protocol.ts";
-import { addReviewPrompt, formatCitationLabel, renderReviewList } from "./citation-review.ts";
+import { addReviewPrompt, formatCitationLabel, renderReviewList, ReviewPagination } from "./citation-review.ts";
 
 export const sidebarType = "course-wiki-sidebar";
 type Report = Awaited<ReturnType<CourseWiki["verify"]>>;
@@ -30,10 +30,12 @@ export class Sidebar extends ItemView {
   private context!: HTMLElement;
   private contextPath?: string;
   private readonly contextGroups = new Map<string, HTMLDetailsElement>();
+  private readonly contextPagination = new Map<string, ReviewPagination>();
   private activityPanel?: HTMLDetailsElement;
   private activityList?: HTMLElement;
   private report!: HTMLElement;
   private reportCourse?: string;
+  private reportPagination = new ReviewPagination();
   private searchInput!: HTMLInputElement;
   private searchClear?: HTMLButtonElement;
   private searchScope!: HTMLSelectElement;
@@ -314,7 +316,7 @@ export class Sidebar extends ItemView {
     const expanded = new Map<string, boolean>();
     if (path === this.contextPath) {
       for (const [label, group] of this.contextGroups) expanded.set(label, group.open);
-    }
+    } else this.contextPagination.clear();
     this.contextPath = path;
     this.contextGroups.clear();
     this.context.empty();
@@ -344,6 +346,11 @@ export class Sidebar extends ItemView {
       this.contextGroups.set(label, details);
       return details;
     };
+    const reviewGroup = (label: string, items: typeof reviewItems, perspective: "registered" | "source", open: boolean) => {
+      const pagination = this.contextPagination.get(label) ?? new ReviewPagination();
+      this.contextPagination.set(label, pagination);
+      renderReviewList(group(label, items.length, open), this.owner, items, perspective, pagination);
+    };
     if (info.stateError) card.createEl("p", { cls: "course-wiki-alert", text: "Citation state is unavailable. Check the folder health report." });
     if (info.role === "wiki") {
       if (!reviewItems.length && !info.stateError) card.createEl("p", { cls: "course-wiki-muted", text: "No registered sources" });
@@ -355,8 +362,7 @@ export class Sidebar extends ItemView {
             text: `Needs review · ${reviewIssues.length} ${reviewIssues.length === 1 ? "citation" : "citations"}`,
           });
         }
-        const details = group("Registered sources", reviewItems.length, hasStale || reviewItems.length <= 3);
-        renderReviewList(details, this.owner, reviewItems, "registered");
+        reviewGroup("Registered sources", reviewItems, "registered", hasStale || reviewItems.length <= 3);
       }
     } else {
       const report = this.health.get(info.course);
@@ -380,12 +386,11 @@ export class Sidebar extends ItemView {
           cls: "course-wiki-pill course-wiki-coverage-pill is-warn",
           text: `Needs review · ${info.reviewSummary.issues} ${info.reviewSummary.issues === 1 ? "citation" : "citations"} in ${info.reviewSummary.affectedPages} ${info.reviewSummary.affectedPages === 1 ? "Wiki page" : "Wiki pages"}`,
         });
-        renderReviewList(group("Needs review", reviewIssues.length, true), this.owner, reviewIssues, "source");
+        reviewGroup("Needs review", reviewIssues, "source", true);
       }
       const currentRefs = info.citingReferences.filter(entry => entry.status === "current");
       if (currentRefs.length) {
-        const details = group("Current citations", currentRefs.length, !reviewIssues.length && currentRefs.length <= 3);
-        renderReviewList(details, this.owner, currentRefs, "source");
+        reviewGroup("Current citations", currentRefs, "source", !reviewIssues.length && currentRefs.length <= 3);
       }
     }
     if (info.tables.length) {
@@ -672,6 +677,7 @@ export class Sidebar extends ItemView {
 
   showReport(report: Report) {
     this.selectTab("courses");
+    if (this.reportCourse !== report.course) this.reportPagination = new ReviewPagination();
     this.reportCourse = report.course;
     this.renderReport(report);
   }
@@ -715,7 +721,7 @@ export class Sidebar extends ItemView {
       const summary = details.createEl("summary");
       summary.createSpan({ text: "Citations needing review" });
       summary.createSpan({ cls: "course-wiki-pill is-warn", text: String(issues.length) });
-      renderReviewList(details, this.owner, issues, "report");
+      renderReviewList(details, this.owner, issues, "report", this.reportPagination);
     }
     for (const [title, tone, paths] of nonEmpty) {
       const details = card.createEl("details", { cls: "course-wiki-group" });

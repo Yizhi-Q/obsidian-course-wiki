@@ -98,6 +98,8 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 - **Evidence Provenance Graph 证据血缘图（主编辑区）**：用 **View graph**、**Trace this note** 或 **Open evidence graph for current folder** 浏览 `Wiki Index → 概念页 → 原始资料` 三层关系。选中节点可查看直接引用的 **Citation details** 以及上下游关联，打开证据时保留图谱标签页。大型图谱支持邻居节点分页，移动端窄屏采用纵向布局。
 - **自定义嵌套根目录**：在 **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** 中可逐层模糊搜索并添加多个嵌套目录，实时预览笔记数和 Wiki 输出路径。
 
+从 **1.6.0** 起，编辑原始笔记触发刷新时，引用复核列表会保留已展开的分页。在桌面端，从 **This note**、**Check wiki** 或图谱打开引用，会在新的 Source mode 标签页中选中对应的 Markdown 行。
+
 有待复核引用时，可点击 **Review prompt** 生成给 MCP Assistant 的复核请求。它包含当前笔记、所选图谱节点或目录报告范围内的全部问题，包括尚未展开的条目。先审阅修改建议，再决定是否授权写入。更新后重新运行 **Check wiki** 确认结果。
 
 ---
