@@ -92,11 +92,13 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 - **顶部可折叠 MCP 状态条（桌面端）**：实时显示状态圆点（在线 / 停止 / 异常）和权限徽章（`Read-only` / `Wiki write`）；展开即可 **Test MCP**、一键生成 **HTTP / Stdio 配置**，并查看最近 20 次工具调用耗时与结果。
 - **Search 标签页**：默认跟随当前笔记所在目录，也可切到任意目录或 **All courses**，按角色（`Wiki`、`Lecture`、`Quiz`、`Lab`、`Revision`、`Table`）与 `#tag` 筛选。支持段落级排序、中英双语 `aliases`、缩写识别、数学符号等价（`λ` / `\lambda`、`∇` / `\nabla`）与大小写敏感的 `exact` 精确查找，支持方向键与 Enter 直达。
 - **This note 标签页**：随你当前阅读的笔记动态切换：
-  - 阅读**原始笔记**时：展示覆盖状态（`Verified` / `Stale` / `Linked only` / `Unreachable` / `Uncovered`）、引用它的 Wiki 页面（**Cited by**），以及可一键选中整张含表头原表的 **Tables** 列表。
-  - 阅读 **Wiki 页面**时：独立列出每条 **Registered sources**（包括同一来源的不同 `heading` / `table` 精确引用）的 `current` / `stale` / `missing` 状态、失效原因（目标消失或重名歧义），点击直达最新物理行。
-- **Folders 标签页**：以卡片形式展示每个知识根目录的**当前引用覆盖进度条**、零 Wiki 目录的首次编译 Prompt 引导、非零问题徽章（全部健康时显示 `All clear`）、**View graph** / **Open Index** / **Open Coverage** 快捷入口、自动隐藏空分组的体检报告，以及可选的 **Compile changes**（BYOK 编译）。
-- **Evidence Provenance Graph 证据血缘图（主编辑区）**：运行 **Check wiki** 后点 **View evidence graph**（或在 `Folders` 点 **View graph**、在 `This note` 点 **Trace this note**、或命令面板运行 **Open evidence graph for current folder**），以 `Wiki Index → 概念页 → 原始资料` 三栏分层有向图直观查看绿（当前）/ 橙（已过期）/ 红虚线（缺失）引用关系；点选任意变更原文即可高亮受影响的上游 Wiki 页面并在保留图谱标签页的前提下直达笔记。支持 150+ 篇大库自动分页与移动端窄屏纵向浏览。
+  - 阅读**原始笔记**时，分别查看 **Needs review**（待复核）和 **Current citations**（有效引用）。**Coverage · Verified** 表示至少有一个从索引可达的 Wiki 页面持有有效引用，其他页面或段落仍可能需要复核。用 **Open Wiki page** 查看结论，用 **View evidence** 选中最新证据行。**Tables** 可选中含表头的整张表格。
+  - 阅读 **Wiki 页面**时，**Registered sources** 优先显示有问题的引用，并列出 managed section ID、引用范围和可定位的行号。若目标缺失或有歧义，**Open source** 只打开原始笔记，供你手动定位。若来源文件缺失，请回到 Wiki 页面复核相关结论。
+- **Folders 标签页**：查看覆盖进度、首次编译指引、问题数量、**View graph** / **Open Index** / **Open Coverage** 快捷入口和可选的 **Compile changes**（BYOK）。运行 **Check wiki** 后展开 **Citations needing review**，按 Wiki 页面查看待复核引用。**Show more** 每次再显示 20 条。
+- **Evidence Provenance Graph 证据血缘图（主编辑区）**：用 **View graph**、**Trace this note** 或 **Open evidence graph for current folder** 浏览 `Wiki Index → 概念页 → 原始资料` 三层关系。选中节点可查看直接引用的 **Citation details** 以及上下游关联，打开证据时保留图谱标签页。大型图谱支持邻居节点分页，移动端窄屏采用纵向布局。
 - **自定义嵌套根目录**：在 **Settings → Evidence Wiki MCP → Indexed folders → Browse folders** 中可逐层模糊搜索并添加多个嵌套目录，实时预览笔记数和 Wiki 输出路径。
+
+有待复核引用时，可点击 **Review prompt** 生成给 MCP Assistant 的复核请求。它包含当前笔记、所选图谱节点或目录报告范围内的全部问题，包括尚未展开的条目。先审阅修改建议，再决定是否授权写入。更新后重新运行 **Check wiki** 确认结果。
 
 ---
 
@@ -131,7 +133,7 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 ## 隐私与安全设计
 
 - **零遥测、零云端同步**：索引、检索、证据读取与健康检查 100% 在本机运行。
-- **不读写系统剪贴板**：点击 **HTTP config** / **Stdio config** 只会在侧边栏展示已全选的只读文本框，由你手动 `Ctrl+C` / `Cmd+C` 复制。
+- **不读写系统剪贴板、纯本地生成复核 Prompt**：点击 **HTTP config** / **Stdio config** / **Review prompt** 会展示已全选的只读文本框，供你手动复制。插件在本地生成复核 Prompt，不会自动发送。提取的信息仅限 Vault 相对路径、section ID、scope 类型与失效原因。分享前请检查文件名。
 - **仅本机回环 + 默认只读**：桌面端 HTTP MCP 仅绑定 `127.0.0.1`（可在设置中关闭或开启 Bearer Token）。只有显式打开 **Allow MCP writes** 后才允许更新 `<root>/Wiki/`，MCP 永远不会修改你的原始笔记。
 - **内存级调用日志**：**Recent tool calls** 仅在内存中保留最近 20 次调用的时间、工具名、结果与耗时，卸载插件即清空。
 - **BYOK 编译默认关闭**：仅当你主动配置 OpenAI 兼容端点、API Key 与模型并手动点击 **Compile changes** 时，才会通过 [Obsidian 原生 `requestUrl` API](https://docs.obsidian.md/Reference/TypeScript%20API/requestUrl) 发送待编译源笔记（自动绕过 CORS，除本机回环外要求 HTTPS）。

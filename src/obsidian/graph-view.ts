@@ -8,6 +8,7 @@ import {
 } from "../core/evidence-graph.ts";
 import type { CitationEdgeStatus, GraphEdge, GraphNode, GraphNodeStatus } from "../core/wiki-manager.ts";
 import { errorMessage } from "../mcp/protocol.ts";
+import { addReviewPrompt, renderReviewList } from "./citation-review.ts";
 import type CourseWikiPlugin from "./main.ts";
 
 export const graphType = "course-wiki-graph";
@@ -389,11 +390,19 @@ export class EvidenceGraphView extends ItemView {
     left.createEl("h3", { text: focused.label });
     left.createDiv({ cls: "course-wiki-path", text: focused.path });
 
+    const isSource = focused.kind === "source" || focused.kind === "missing-source";
+    const course = snapshot.report.course;
+    const references = snapshot.report.state_error || !this.owner.wiki.courseIds().includes(course)
+      ? []
+      : this.owner.wiki.citationReview(course, isSource ? { source: focused.path } : { page: focused.path }).items;
+    const reviewIssues = references.filter(item => item.status !== "current");
+
     const actions = head.createDiv({ cls: "course-wiki-actions" });
     if (focused.kind !== "missing-source") {
       const openBtn = actions.createEl("button", { text: "Open note", cls: "mod-cta", attr: { type: "button" } });
       openBtn.addEventListener("click", () => { void this.owner.openNote(focused.path); });
     }
+    addReviewPrompt(actions, panel, course, reviewIssues);
     if (this.focusPath) {
       const clearBtn = actions.createEl("button", { text: "Clear focus", attr: { type: "button" } });
       clearBtn.addEventListener("click", () => {
@@ -406,6 +415,12 @@ export class EvidenceGraphView extends ItemView {
     const badges = panel.createDiv({ cls: "course-wiki-badges" });
     badges.createSpan({ cls: `course-wiki-pill ${nodeStatusTone(focused.status)}`, text: nodeStatusLabel(focused.status) });
     if (focused.role) badges.createSpan({ cls: "course-wiki-pill is-muted", text: focused.role });
+    if (reviewIssues.length) {
+      badges.createSpan({
+        cls: "course-wiki-pill is-warn",
+        text: `Needs review · ${reviewIssues.length} ${reviewIssues.length === 1 ? "citation" : "citations"}`,
+      });
+    }
     if (focused.source_changed) badges.createSpan({ cls: "course-wiki-pill is-warn", text: "Source changed" });
     if (focused.page_edited) badges.createSpan({ cls: "course-wiki-pill is-info", text: "Manually edited" });
 
@@ -453,6 +468,12 @@ export class EvidenceGraphView extends ItemView {
         });
         btn.addEventListener("click", () => { void this.owner.openNote(link.source, link.line); });
       }
+    }
+
+    if (references.length) {
+      const details = panel.createDiv({ cls: "course-wiki-graph-details" });
+      details.createEl("h4", { text: `Citation details (${references.length})` });
+      renderReviewList(details, this.owner, references, isSource ? "source" : "wiki");
     }
   }
 }
