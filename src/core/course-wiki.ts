@@ -1,11 +1,23 @@
 import type { VaultStore } from "./vault-store.ts";
+import { queryCitationReview, type CitationReviewFilter, type CitationReviewItem, type CitationReviewSummary } from "./citation-review.ts";
 import { resolvePageDependencies, resolveScope, type StoredScope } from "./citation-scope.ts";
 import { EvidenceReader } from "./evidence-reader.ts";
-import { SearchEngine, tagKey, type CitedSource, type SearchInput } from "./search-engine.ts";
-import { isSource, scanChanges, pageDependencies, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
+import { SearchEngine, tagKey, type CitationLocation, type CitedSource, type SearchInput } from "./search-engine.ts";
+import { isSource, scanChanges, stalePages, stateName, VaultScanner, type Course, type Note, type VaultChange } from "./vault-scanner.ts";
 import { LinkIndex, WikiManager, type Citation, type NativeLinks, type WriteOptions } from "./wiki-manager.ts";
 import { normalize } from "./markdown-parser.ts";
 import { basename, relativeLink, wikiDirectory } from "./vault-path.ts";
+
+export interface CitationReviewEntry extends CitationReviewItem {
+  location?: CitationLocation;
+}
+
+export interface CitationReviewResult {
+  course: string;
+  state_error?: string;
+  items: CitationReviewEntry[];
+  summary: CitationReviewSummary;
+}
 
 export class CourseWiki {
   readonly scanner: VaultScanner;
@@ -179,21 +191,61 @@ export class CourseWiki {
     return { ...resolution, location };
   }
 
+  private wholeFileLocation(course: Course, page: Note | undefined, sourcePath: string) {
+    const anchor = page?.parsed.links.find(link => {
+      if (!(link.heading || link.block) || !link.target) return false;
+      const resolved = this.native?.destination(link, page.path);
+      if (resolved) return resolved === sourcePath;
+      const target = /\.md$/i.test(link.target) ? link.target : link.target + ".md";
+      if (target.replace(/^\/+/, "") === sourcePath || relativeLink(page.path, target) === sourcePath) return true;
+      return target === basename(sourcePath) && !course.notes.some(other => other.path !== sourcePath && basename(other.path) === target);
+    });
+    return this.sourceLocation(sourcePath, anchor?.heading, anchor?.block);
+  }
+
+  private reviewLocation(course: Course, item: CitationReviewItem): CitationLocation | undefined {
+    if (item.status === "missing") return undefined;
+    const note = this.notes.get(item.source);
+    if (!note || !isSource(note)) return undefined;
+    if (item.scope) {
+      return item.line_start !== undefined && item.line_end !== undefined
+        ? this.engine.location(note, item.line_start, item.line_end, item.table_index)
+        : undefined;
+    }
+    return this.wholeFileLocation(course, this.notes.get(item.page), item.source);
+  }
+
+  citationReview(course: string, filter?: CitationReviewFilter): CitationReviewResult {
+    const current = this.findCourse(course);
+    const result = queryCitationReview(current, filter);
+    return {
+      ...result,
+      items: result.items.map(item => {
+        const location = this.reviewLocation(current, item);
+        return location ? { ...item, location } : { ...item };
+      }),
+    };
+  }
+
   noteContext(path: string) {
     const note = this.notes.get(path);
     if (!note) return undefined;
-    const course = this.findCourse(note.course);
-    const citingPages = note.role === "wiki" ? [] : Object.entries(course.state.pages)
-      .filter(([page, state]) => this.notes.has(page) && pageDependencies(state).some(([source]) => source === path))
-      .map(([page]) => page).sort();
     const tables = note.parsed.tables.map(table => ({
       index: table.table_index,
       title: table.headers.join(" · ").slice(0, 100) || table.heading || "Table",
       location: this.engine.location(note, table.line_start, table.line_end, table.table_index),
     }));
+    const review = note.role === "wiki"
+      ? this.citationReview(note.course, { page: path })
+      : this.citationReview(note.course, { source: path });
+    const citingReferences = note.role === "wiki" ? [] : review.items;
+    const citingPages = [...new Set(citingReferences.map(entry => entry.page))].sort();
     return {
-      path, course: note.course, role: note.role, tables, citingPages, stateError: course.state_error,
+      path, course: note.course, role: note.role, tables, citingPages, stateError: review.state_error,
       sources: note.role === "wiki" ? this.citedSources(note) : [],
+      citingReferences,
+      pageReferences: note.role === "wiki" ? review.items : [],
+      reviewSummary: review.summary,
     };
   }
 
@@ -242,15 +294,7 @@ export class CourseWiki {
         results.push(item);
         continue;
       }
-      const anchor = page.parsed.links.find(link => {
-        if (!(link.heading || link.block) || !link.target) return false;
-        const resolved = this.native?.destination(link, page.path);
-        if (resolved) return resolved === dep.path;
-        const target = /\.md$/i.test(link.target) ? link.target : link.target + ".md";
-        if (target.replace(/^\/+/, "") === dep.path || relativeLink(page.path, target) === dep.path) return true;
-        return target === basename(dep.path) && !course.notes.some(other => other.path !== dep.path && basename(other.path) === target);
-      });
-      const location = this.sourceLocation(dep.path, anchor?.heading, anchor?.block)!;
+      const location = this.wholeFileLocation(course, page, dep.path)!;
       results.push(dep.status === "current"
         ? { ...base, status: "current", location }
         : { ...base, status: "stale", latest: location });
