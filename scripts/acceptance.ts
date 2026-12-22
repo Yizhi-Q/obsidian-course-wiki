@@ -58,7 +58,7 @@ async function accept(root: string, usingFixture: boolean) {
       command: process.execPath,
       args: [join(project, "dist", "course-wiki-mcp.mjs"), "--vault", root, "--standalone"],
     }));
-    assert.equal((await client.listTools()).tools.length, 8);
+    assert.equal((await client.listTools()).tools.length, 9);
     const listed = await client.callTool({ name: "wiki_list_courses" });
     const items = (listed.structuredContent as { items: typeof courses }).items;
     assert.deepEqual(items.map(({ course, notes }) => ({ course, notes })), courses);

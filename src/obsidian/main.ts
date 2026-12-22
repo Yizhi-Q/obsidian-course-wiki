@@ -1,3 +1,5 @@
+import { SharedContext } from "./context.ts";
+import { previewContext } from "./context-preview.ts";
 import { Editor, FileSystemAdapter, MarkdownView, Notice, parseLinktext, Platform, Plugin, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
 import { CourseWiki } from "../core/course-wiki.ts";
 import { compilerReady, compilerSetupIssues, LlmCompiler } from "../core/llm-compiler.ts";
@@ -38,6 +40,14 @@ export default class CourseWikiPlugin extends Plugin {
   private healthQueue = Promise.resolve();
   private settingsQueue = Promise.resolve();
   private disposed = false;
+  private readonly shared = new SharedContext(() => this.renderStatus());
+  private preview?: ReturnType<typeof previewContext>;
+
+  private resetSharing() {
+    this.preview?.close();
+    this.preview = undefined;
+    this.shared.clear();
+  }
 
   get desktopMcp() { return this.root !== undefined; }
 
@@ -100,6 +110,26 @@ export default class CourseWikiPlugin extends Plugin {
     } });
     this.addCommand({ id: "rebuild-index", name: "Rebuild index", callback: () => { void this.rebuild(); } });
     if (this.desktopMcp) {
+      for (const scope of ["selection", "heading", "note"] as const) {
+        this.addCommand({
+          id: "share-" + scope,
+          name: "Preview and share current " + scope,
+          editorCallback: (editor, view) => {
+            this.preview?.close();
+            if (!view.file) return;
+            const modal = previewContext(this, this.shared, editor, view.file.path, scope);
+            this.preview = modal;
+            if (modal) modal.onClose = () => {
+              modal.contentEl.empty();
+              if (this.preview === modal) this.preview = undefined;
+            };
+          },
+        });
+      }
+      this.addCommand({ id: "revoke-context", name: "Revoke shared context", callback: () => {
+        this.resetSharing();
+        new Notice("No editor context is shared.");
+      } });
       this.addCommand({ id: "toggle-mcp", name: "Start or stop MCP server", callback: () => { void this.toggleServer(); } });
     }
     this.addCommand({ id: "verify-current-course", name: "Check wiki for current folder", checkCallback: checking => {
@@ -124,6 +154,7 @@ export default class CourseWikiPlugin extends Plugin {
 
   onunload() {
     this.disposed = true;
+    this.resetSharing();
     this.activity.length = 0;
     for (const controller of this.compiling.values()) controller.abort();
     window.clearTimeout(this.refreshTimer);
@@ -160,6 +191,7 @@ export default class CourseWikiPlugin extends Plugin {
   }
 
   async applySettings(change?: "index" | "http") {
+    if (change) this.resetSharing();
     const saved = JSON.parse(JSON.stringify(this.settings)) as WikiSettings;
     this.settingsQueue = this.settingsQueue.then(async () => {
       if (this.disposed) return;
@@ -182,6 +214,7 @@ export default class CourseWikiPlugin extends Plugin {
   private async updateServer() {
     const root = this.root;
     if (!Platform.isDesktopApp || !root || this.disposed) return;
+    this.resetSharing();
     const predecessor = this.server;
     this.mcpError = "";
     try {
@@ -200,7 +233,8 @@ export default class CourseWikiPlugin extends Plugin {
           for (const leaf of this.app.workspace.getLeavesOfType(sidebarType)) {
             if (leaf.view instanceof Sidebar) leaf.view.refreshActivity();
           }
-        });
+        }, () => Promise.resolve(this.shared.take(path => !this.disposed &&
+          Boolean(this.app.vault.getFileByPath(path) && this.wiki.activeCourse(path)))));
         const successor = new HttpMcp(protocol, vaultHash, runtime);
         this.server = successor;
         await successor.start(this.settings.port, this.settings.token);
@@ -227,7 +261,7 @@ export default class CourseWikiPlugin extends Plugin {
     const online = Boolean(this.mcpUrl);
     this.status.toggleClass("is-online", online);
     this.status.toggleClass("is-stopped", !online);
-    this.status.setText(online ? `Evidence MCP :${this.settings.port}` : "Evidence MCP stopped");
+    this.status.setText(online ? `Evidence MCP :${this.settings.port}${this.shared.active ? " · Context shared" : ""}` : "Evidence MCP stopped");
   }
 
   async rebuild(notify = true) {

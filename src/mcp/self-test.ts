@@ -25,8 +25,9 @@ export async function testMcp(endpoint: string, vaultHash: string, request: Prob
   const canWrite = record(session._meta) ? session._meta[writeEnabledKey] : undefined;
   if (typeof canWrite !== "boolean") throw new Error("MCP endpoint did not report its write permission");
   const listed = await call("tools/list");
-  if (!Array.isArray(listed.tools) || !listed.tools.some(tool => record(tool) && tool.name === "wiki_list_courses")) {
-    throw new Error("MCP endpoint is missing wiki_list_courses");
+  const advertised = Array.isArray(listed.tools) ? listed.tools.filter(record) : [];
+  for (const name of ["wiki_list_courses", "wiki_get_context"]) {
+    if (!advertised.some(tool => tool.name === name)) throw new Error(`MCP endpoint is missing ${name}`);
   }
   const courses = await call("tools/call", { name: "wiki_list_courses", arguments: {} });
   if (courses.isError || !record(courses.structuredContent) || !Array.isArray(courses.structuredContent.items)) {

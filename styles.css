@@ -232,3 +232,13 @@
 .is-mobile .course-wiki-graph-controls button,
 .is-mobile .course-wiki-graph-pager button,
 .is-mobile .course-wiki-graph-inspector button { min-height: 44px; }
+
+.course-wiki-context-preview {
+  max-height: 40vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--size-4-3);
+  background: var(--background-secondary);
+  border-radius: var(--radius-s);
+}

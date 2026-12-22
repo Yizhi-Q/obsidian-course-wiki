@@ -105,12 +105,19 @@ When issues exist, **Review prompt** prepares a draft request for your MCP assis
 
 ---
 
+## Share editor context on Desktop
+
+Open an indexed Markdown note in edit mode. In the command palette, run **Preview and share current selection**, **Preview and share current heading**, or **Preview and share current note**. Review the exact text (up to 8,000 UTF-16 units, including unsaved edits) and optionally include up to ten citation paths. Click **Share once**. Ask your assistant to call `wiki_get_context` and explain the passage.
+
+The first client with MCP access to call the tool within five minutes consumes the snapshot. Configure a Bearer token before sharing sensitive text. Switching notes does not change the previewed snapshot. **Revoke shared context** cancels a pending share. Sharing starts off, stays in memory and clears on server restart. This controls editor snapshots only. Normal indexed note reads remain available. Standalone mode has no editor context.
+
 ## MCP Tools & Companion Skills
 
-The local MCP server exposes **8 focused tools**:
+The local MCP server exposes **9 focused tools**:
 
 | Tool | Purpose |
 | --- | --- |
+| `wiki_get_context` | Consume a one-time editor snapshot or report why it is unavailable |
 | `wiki_list_courses` | List indexed roots, note counts, and change summaries |
 | `wiki_search` | Paragraph/keyword/exact search with bilingual aliases, math symbols, and `cited_sources` |
 | `wiki_read_evidence` | Read bounded source lines (or long-line slices) with `content_hash` verification |

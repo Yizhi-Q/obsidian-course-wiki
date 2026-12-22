@@ -104,10 +104,17 @@ codex mcp add course-wiki --url http://127.0.0.1:37215/mcp
 
 ---
 
-## 8 个 MCP 工具与配套 Skills
+## 在桌面端共享编辑器上下文
+
+打开已索引的 Markdown 笔记，进入编辑模式。在命令面板运行 **Preview and share current selection**（选区）、**Preview and share current heading**（光标所在章节）或 **Preview and share current note**（整篇）。预览包含未保存的编辑内容，最多 8,000 个 UTF-16 单元。可选附带最多 10 条引用关联路径。点击 **Share once** 后，可以告诉助手「调用 `wiki_get_context` 解释我选中的这段话」。
+
+共享默认关闭。5 分钟内首个调用该工具的 MCP 客户端会取走快照，敏感内容建议先配置 Bearer Token。切换笔记不会改变快照。运行 **Revoke shared context** 可撤销待领取的快照。快照仅保存在内存中，服务重启后清空。此授权仅控制编辑器快照，原有索引读取权限保持不变。Standalone 模式无法读取编辑器上下文。
+
+## 9 个 MCP 工具与配套 Skills
 
 | 工具 | 作用 |
 | --- | --- |
+| `wiki_get_context` | 领取一次性编辑器快照或返回不可用原因 |
 | `wiki_list_courses` | 列出已索引目录、笔记数量与变更概览 |
 | `wiki_search` | 段落 / 关键词 / 精确搜索，支持双语别名、数学符号与 `cited_sources` |
 | `wiki_read_evidence` | 带 `content_hash` 校验的有界行读取与超长单行分页 |

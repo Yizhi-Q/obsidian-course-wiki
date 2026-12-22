@@ -39,7 +39,10 @@ const identity = { name: "course-wiki-interop-test", version: "1.0.0" };
 async function exercise(client: Client) {
   assert.equal(client.getServerVersion()?.name, "course-wiki");
   await client.ping();
-  assert.equal((await client.listTools()).tools.length, 8);
+  assert.equal((await client.listTools()).tools.length, 9);
+  const context = await client.callTool({ name: "wiki_get_context" });
+  assert.equal(context.isError, undefined);
+  assert.deepEqual(context.structuredContent, { available: false, reason: "standalone" });
   assert.equal((await client.listPrompts()).prompts.length, 2);
   const compile = await client.getPrompt({ name: "compile_course_wiki", arguments: { course: "DEMO101" } });
   assert.match(compile.messages[0].content.type === "text" ? compile.messages[0].content.text : "", /Coverage\.md/);
@@ -176,7 +179,12 @@ void test("stdio discovers configured plugin port, uses plugin exclusions and re
   t.after(data.close);
   const store = new NodeVaultStore(data.root, "Plugin Vault Name");
   const wiki = new CourseWiki(store, ["ignore-*"]);
-  const http = new HttpMcp(new Protocol(wiki, () => false), hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")), runtime);
+  const shared = {
+    available: true, scope: "heading", path: lecture, line_start: 7, line_end: 8, text: "# Vision\nCNN使用卷积",
+    truncated: false, expires_at: "2026-12-22T12:05:00.000Z", related: [],
+  };
+  const protocol = new Protocol(wiki, () => false, undefined, () => Promise.resolve(shared));
+  const http = new HttpMcp(protocol, hash(bridgeRoot(await store.canonicalRoot(), process.platform === "win32")), runtime);
   await http.start(0, "test-bearer");
   t.after(() => http.stop());
   await data.write("Custom Config/plugins/course-wiki/data.json", JSON.stringify({ port: Number(new URL(http.url!).port), exclusions: ["ignore-*", 123] }));
@@ -186,6 +194,7 @@ void test("stdio discovers configured plugin port, uses plugin exclusions and re
   await assert.rejects(refused.client.connect(refused.transport), /COURSE_WIKI_TOKEN/);
   const bridge = startStdio(t, data.root, [...config, "--allow-write"], { COURSE_WIKI_TOKEN: "test-bearer" });
   await bridge.client.connect(bridge.transport);
+  assert.deepEqual((await bridge.client.callTool({ name: "wiki_get_context" })).structuredContent, shared);
   const search = await bridge.client.callTool({ name: "wiki_search", arguments: { query: "ViT", limit: 1 } });
   const { obsidian_uri } = (search.structuredContent as { items: { obsidian_uri: string }[] }).items[0];
   assert.equal(new URL(obsidian_uri).searchParams.get("vault"), "Plugin Vault Name");
@@ -424,16 +433,17 @@ void test("MCP tools advertise complete parameter descriptions, annotations, wor
       }[];
     };
   };
-  assert.equal(list.result.tools.length, 8);
+  assert.equal(list.result.tools.length, 9);
   const ajv = new Ajv();
   for (const tool of list.result.tools) {
     assert.ok(tool.description.length > 40, `${tool.name} description too short`);
     assert.ok(ajv.compile(tool.inputSchema), `${tool.name} schema compiles`);
     const isWrite = tool.name === "wiki_write_page";
+    const isReadOnly = !isWrite && tool.name !== "wiki_get_context";
     assert.deepEqual(tool.annotations, {
-      readOnlyHint: !isWrite,
+      readOnlyHint: isReadOnly,
       destructiveHint: isWrite,
-      idempotentHint: !isWrite,
+      idempotentHint: isReadOnly,
       openWorldHint: false,
     });
     for (const [param, schema] of Object.entries(tool.inputSchema.properties ?? {})) {
@@ -450,6 +460,72 @@ void test("MCP tools advertise complete parameter descriptions, annotations, wor
     params: { name: "compile_course_wiki", arguments: { course: "DEMO101" } },
   }) as { result: { messages: { content: { text: string } }[] } };
   assert.match(prompt.result.messages[0].content.text, /Create "00 - DEMO101 Wiki Index\.md" with expected_page_hash: null/);
+});
+
+void test("MCP context provider returns only advertised snapshots and rejects arguments before reading context", async t => {
+  const data = await emptyVault();
+  t.after(data.close);
+  const shared = {
+    available: true,
+    scope: "selection",
+    path: lecture,
+    line_start: 7,
+    line_end: 8,
+    text: "Vision\nCNN使用卷积",
+    truncated: false,
+    expires_at: "2026-12-22T12:05:00.000Z",
+    related: ["DEMO101/Notes.md"],
+  };
+  let reads = 0;
+  let snapshot: unknown = shared;
+  const protocol = new Protocol(new CourseWiki(new NodeVaultStore(data.root)), () => false, undefined, async () => {
+    reads++;
+    if (snapshot instanceof Error) throw snapshot;
+    return snapshot;
+  });
+  const list = await protocol.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }) as {
+    result: { tools: { name: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown> }[] };
+  };
+  const tool = list.result.tools.find(item => item.name === "wiki_get_context");
+  assert.ok(tool?.outputSchema);
+  const ajv = new Ajv();
+  const validateInput = ajv.compile(tool.inputSchema);
+  const validateOutput = ajv.compile(tool.outputSchema);
+  assert.ok(validateInput({}));
+  assert.equal(validateInput({ path: lecture }), false);
+
+  const request = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool.name } };
+  const invalid = await protocol.handle({ ...request, params: { ...request.params, arguments: { path: lecture } } }) as {
+    error: { code: number };
+  };
+  assert.equal(invalid.error.code, -32602);
+  assert.equal(reads, 0);
+
+  const result = async (version = "2025-11-25") => (await protocol.handle(request, version) as {
+    result: { isError?: boolean; structuredContent?: unknown; content: { type: string; text: string }[] };
+  }).result;
+  for (const scope of ["note", "heading", "selection"]) {
+    snapshot = { ...shared, scope };
+    const response = await result();
+    assert.equal(response.isError, undefined);
+    assert.deepEqual(response.structuredContent, snapshot);
+    assert.ok(validateOutput(response.structuredContent));
+    assert.deepEqual(response.content, [{ type: "text", text: JSON.stringify(snapshot) }]);
+  }
+  const legacy = await result("2025-03-26");
+  assert.equal(legacy.structuredContent, undefined);
+  assert.deepEqual(JSON.parse(legacy.content[0].text), shared);
+
+  snapshot = { available: false, reason: "not_shared" };
+  assert.deepEqual((await result()).structuredContent, snapshot);
+  assert.ok(validateOutput(snapshot));
+  for (const bad of [{ ...shared, line_start: 0 }, { ...shared, privateField: "internal" }, new Error("private provider detail")]) {
+    snapshot = bad;
+    const response = await result();
+    assert.equal(response.isError, undefined);
+    assert.deepEqual(response.structuredContent, { available: false, reason: "unavailable" });
+    assert.deepEqual(JSON.parse(response.content[0].text), response.structuredContent);
+  }
 });
 
 void test("MCP outputSchema is gated by negotiated protocol version and validates real structuredContent", async t => {
@@ -487,7 +563,7 @@ void test("MCP outputSchema is gated by negotiated protocol version and validate
       result: { tools: { name: string; outputSchema?: Record<string, unknown> }[] };
     };
     const schemaByName = new Map(listNew.result.tools.map(tool => [tool.name, tool.outputSchema]));
-    assert.equal([...schemaByName.values()].filter(Boolean).length, 7);
+    assert.equal([...schemaByName.values()].filter(Boolean).length, 8);
     assert.equal(schemaByName.get("wiki_read_table"), undefined);
     const ajv = new Ajv();
     const checkCall = async (name: string, args: Record<string, unknown>) => {
@@ -514,6 +590,7 @@ void test("MCP outputSchema is gated by negotiated protocol version and validate
     await checkCall("wiki_write_page", { course: "DEMO101", relative_path: version + ".md", content: "# Check",
       expected_page_hash: null, cited_sources: [{ evidence_id: evidence.evidence_id, scope: "table" }] });
     await checkCall("wiki_verify", { course: "DEMO101" });
+    assert.deepEqual(await checkCall("wiki_get_context", {}), { available: false, reason: "standalone" });
   }
 });
 
@@ -629,7 +706,7 @@ for (const route of ["HTTP", "stdio standalone", "stdio bridge"]) {
     }>("wiki_search", { query, role, mode: "exact", course: "DEMO101" })).items[0];
 
     const catalog = await client.listTools();
-    assert.equal(catalog.tools.length, 8);
+    assert.equal(catalog.tools.length, 9);
     const writerSchema = catalog.tools.find(tool => tool.name === "wiki_write_page")!.inputSchema;
     const validate = new Ajv().compile(writerSchema);
     const { evidence_id } = await search("| Swin | 98 | best |", "table");

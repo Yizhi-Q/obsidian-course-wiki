@@ -12,7 +12,66 @@ import { defaultPort, mcpConfig } from "../src/mcp/config.ts";
 import { readHttpJson, requestHttp } from "../cli/http-client.mts";
 import { NodeVaultStore } from "../cli/vault-store.mts";
 import type CourseWikiPlugin from "../src/obsidian/main.ts";
+import { captureContext } from "../src/obsidian/context.ts";
 import { fixture, lab, lecture, original } from "./fixture.ts";
+
+void test("context capture preserves note and selection text with 1-based inclusive source lines", () => {
+  const source = "First\r\n例🧪 Alpha\rNext line\nLast";
+  const from = { line: 1, ch: 1 };
+  const to = { line: 2, ch: 4 };
+  assert.deepEqual(captureContext(source, "note", from, to), {
+    scope: "note", text: "First\n例🧪 Alpha\nNext line\nLast", line_start: 1, line_end: 4, truncated: false,
+  });
+  assert.deepEqual(captureContext(source, "selection", from, to), {
+    scope: "selection", text: "🧪 Alpha\nNext", line_start: 2, line_end: 3, truncated: false,
+  });
+  assert.deepEqual(captureContext(source, "selection", { line: 1, ch: 4 }, { line: 1, ch: 9 }), {
+    scope: "selection", text: "Alpha", line_start: 2, line_end: 2, truncated: false,
+  });
+  assert.deepEqual(captureContext(source, "selection", from, { line: 2, ch: 0 }), {
+    scope: "selection", text: "🧪 Alpha\n", line_start: 2, line_end: 2, truncated: false,
+  });
+  assert.equal(captureContext(source, "selection", from, from), undefined);
+  assert.equal(captureContext(source, "selection", to, from), undefined);
+  assert.equal(captureContext(source, "selection", from, { line: 4, ch: 0 }), undefined);
+  assert.equal(captureContext(" \n\t", "note", { line: 0, ch: 0 }, { line: 1, ch: 1 }), undefined);
+});
+
+void test("heading context uses the innermost Markdown section at the start of the selection", () => {
+  const source = ["Introduction", "# Parent", "Parent body", "## Child", "```md", "# Example", "```", "Child body", "## Sibling", "Sibling body"].join("\n");
+  const to = { line: 9, ch: 3 };
+  assert.deepEqual(captureContext(source, "heading", { line: 5, ch: 2 }, to), {
+    scope: "heading", text: "## Child\n```md\n# Example\n```\nChild body", line_start: 4, line_end: 8, truncated: false,
+  });
+  assert.equal(captureContext(source, "heading", { line: 0, ch: 0 }, to), undefined);
+});
+
+void test("quoted heading context stops at the end of its block and cannot be captured from outside", () => {
+  const quoted = "> ## Quoted\n> Quoted body\n>> Nested quote";
+  const source = `${quoted}\n\nOutside paragraph\n\n> Separate quote`;
+  const inside = { line: 1, ch: 2 };
+  const outside = { line: 4, ch: 0 };
+  assert.deepEqual(captureContext(source, "heading", inside, outside), {
+    scope: "heading", text: quoted, line_start: 1, line_end: 3, truncated: false,
+  });
+  assert.equal(captureContext(source, "heading", outside, outside), undefined);
+  const separateQuote = { line: 6, ch: 2 };
+  assert.equal(captureContext(source, "heading", separateQuote, separateQuote), undefined);
+});
+
+void test("context capture caps text at 8000 characters and reports the last captured line", () => {
+  const cursor = { line: 0, ch: 0 };
+  const exact = "x".repeat(8000);
+  assert.deepEqual(captureContext(exact, "note", cursor, cursor), {
+    scope: "note", text: exact, line_start: 1, line_end: 1, truncated: false,
+  });
+
+  const continuation = "x".repeat(7993);
+  const source = `Before\nstart\n${continuation}🧪\nAfter`;
+  assert.deepEqual(captureContext(source, "selection", { line: 1, ch: 0 }, { line: 3, ch: 5 }), {
+    scope: "selection", text: `start\n${continuation}`, line_start: 2, line_end: 3, truncated: true,
+  });
+});
 
 void test("CRLF and Windows paths keep exact lines, table bytes, links and evidence consistent", async t => {
   const data = await fixture();
@@ -164,6 +223,11 @@ class FileSystemAdapter {
   getBasePath() { return "/path/to/Vault"; }
 }
 
+type ContextEditor = {
+  getValue(): string;
+  getCursor(which: "from" | "to" | "head"): { line: number; ch: number };
+};
+
 class MarkdownView {
   constructor(private readonly lines: (path: string) => string[]) {}
   private get source() { return this.lines(this.opened?.file.path ?? ""); }
@@ -301,6 +365,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
       remove: async (path: string) => { files.delete(path); },
     }),
     getName: () => "Fixture Vault",
+    getFileByPath: (path: string) => files.has(path) ? new TFile(path) : null,
     getAbstractFileByPath: (path: string) => files.has(path) ? new TFile(path) : folders.has(path) ? folderAt(path) : null,
     on: (event: string, handler: (file: TFile | TFolder, oldPath?: string) => unknown) => listeners.set(event, handler),
     createFolder: async (path: string) => {
@@ -332,6 +397,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   let settingsTab: { display(): void; containerEl: Element; getSettingDefinitions(): { items: { name: string }[] }[] };
   const openedSettings: string[] = [];
   const commandActions = new Map<string, Listener>();
+  const editorCommands = new Map<string, (editor: ContextEditor, view: { file: TFile }) => void>();
   class Plugin {
     readonly manifest = { id: "course-wiki" };
     readonly app = {
@@ -357,10 +423,16 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     registerDomEvent() {}
     registerEvent() {}
     addSettingTab(tab: typeof settingsTab) { settingsTab = tab; }
-    addCommand(command: { id: string; callback?: Listener; checkCallback?: (checking: boolean) => boolean }) {
+    addCommand(command: {
+      id: string;
+      callback?: Listener;
+      checkCallback?: (checking: boolean) => boolean;
+      editorCallback?: (editor: ContextEditor, view: { file: TFile }) => void;
+    }) {
       commands.push(command.id);
       if (command.callback) commandActions.set(command.id, command.callback);
       else if (command.checkCallback) commandActions.set(command.id, () => { command.checkCallback!(false); });
+      else if (command.editorCallback) editorCommands.set(command.id, command.editorCallback);
     }
   }
   class PluginSettingTab {
@@ -373,7 +445,18 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     setName(text: string) { this.el.createEl("label", { text }); return this; }
     setHeading() { return this; }
     setDesc() { return this; }
-    addToggle() { return this; }
+    addToggle(configure: (toggle: { setValue(value: boolean): unknown; onChange(fn: (value: boolean) => void): unknown }) => void) {
+      const el = this.el.createEl("input", { attr: { type: "checkbox" } });
+      const toggle = {
+        setValue(value: boolean) { el.selected = value; return toggle; },
+        onChange(fn: (value: boolean) => void) {
+          el.addEventListener("click", () => { el.selected = !el.selected; fn(el.selected); });
+          return toggle;
+        },
+      };
+      configure(toggle);
+      return this;
+    }
     addText() { return this; }
     addTextArea(callback: (text: { inputEl: Element; setValue(value: string): void; onChange(): void; setPlaceholder(): unknown }) => void) {
       const inputEl = this.el.createEl("textarea");
@@ -386,6 +469,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
       const button = {
         setButtonText(label: string) { el.text = label; return button; },
         onClick(fn: Listener) { el.addEventListener("click", fn); return button; },
+        setCta() { return button; },
       };
       configure(button);
       return this;
@@ -395,6 +479,15 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
     constructor(text: string) { notices.push(text); }
     setMessage() {}
     hide() {}
+  }
+  const modals: Modal[] = [];
+  class Modal {
+    readonly contentEl = new Element();
+    isOpen = false;
+    constructor() { modals.push(this); }
+    setTitle() {}
+    open() { this.isOpen = true; }
+    close() { this.isOpen = false; }
   }
   const requests: string[] = [];
   const pickers: FuzzySuggestModal[] = [];
@@ -409,7 +502,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   }
   const obsidian = {
     FuzzySuggestModal,
-    ItemView, FileSystemAdapter, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder,
+    ItemView, FileSystemAdapter, MarkdownView, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder,
     setIcon() {},
     Platform: { isDesktop: desktop, isDesktopApp: desktop, isWin: false },
     requestUrl: async ({ url, method, body, headers }: { url: string; method: string; body: string; headers: Record<string, string> }) => {
@@ -446,7 +539,7 @@ function fixtureApp(desktop = false, courseFolders: string[] = []) {
   return {
     context, module, commands, files, notices, imports, requests, sidebar, graphLeaves, note, vault, flushTimers, reads, listings, listeners, metadata,
     setActiveFile: (path: string) => { activeFile = path; workspaceEvents.get("file-open")?.(); },
-    openedSettings, commandActions, activatedLeaves, picker: () => pickers.at(-1)!,
+    openedSettings, commandActions, editorCommands, activatedLeaves, modals, picker: () => pickers.at(-1)!,
     setOpenFileHook: (hook?: (file: TFile) => Promise<void>) => { openFileHook = hook; },
     setReadHook: (hook?: (path: string) => Promise<void>) => { readHook = hook; },
     settings: () => settingsTab, failNextStateWrite: () => { stateRenameFails = true; },
@@ -641,6 +734,109 @@ void test("mobile Vault batches read only changed notes, drain events during ref
     assert.equal(plugin.wiki.search({ query: "lecture final", mode: "exact" })[0].path, renamed);
     assert.equal((await plugin.wiki.reader.read({ path: lecture })).freshness, "gone");
   } finally {
+    plugin.onunload();
+  }
+});
+
+void test("desktop editor context requires confirmation and is consumed once, revoked, or expired", async () => {
+  const app = fixtureApp(true);
+  const bundle = await readFile(new URL("../dist/main.js", import.meta.url), "utf8");
+  runInNewContext(bundle, app.context, { filename: "main.js" });
+  const plugin = new app.module.exports.default();
+  try {
+    await plugin.onload();
+    assert.ok(plugin.mcpUrl);
+    const endpoint = new URL(plugin.mcpUrl);
+    let id = 0;
+    const getContext = async () => {
+      const response = await requestHttp(endpoint, {
+        method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "MCP-Protocol-Version": "2025-11-25" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name: "wiki_get_context" } }),
+      });
+      const { result } = await readHttpJson(response) as {
+        result: { isError?: boolean; structuredContent: { available: boolean; expires_at?: string; text?: string } };
+      };
+      assert.equal(result.isError, undefined);
+      return result.structuredContent;
+    };
+    const notShared = { available: false, reason: "not_shared" };
+    assert.equal(app.modals.length, 0);
+    assert.deepEqual(await getContext(), notShared);
+
+    let editorText = "# Heading\nUnsaved selection\nRest of buffer";
+    const editor = {
+      getValue: () => editorText,
+      getCursor: (which: "from" | "to" | "head") => ({ line: 1, ch: which === "from" ? 8 : 17 }),
+    };
+    const openPreview = (path = lecture) => {
+      app.editorCommands.get("share-selection")!(editor, { file: new TFile(path) });
+      const preview = app.modals.at(-1)!;
+      assert.ok(preview.isOpen);
+      return preview;
+    };
+    const press = (preview: ReturnType<typeof openPreview>, label: string) => {
+      const button = preview.contentEl.descendants().find(item => item.tag === "button" && item.text === label);
+      assert.ok(button, `Missing ${label} button`);
+      button.click();
+      assert.equal(preview.isOpen, false);
+    };
+
+    app.editorCommands.get("share-note")!(editor, { file: new TFile("Custom Config/Hidden example.md") });
+    assert.equal(app.modals.length, 0);
+
+    const preview = openPreview();
+    assert.equal(preview.contentEl.descendants().find(item => item.tag === "pre")?.text, "selection");
+    assert.deepEqual(await getContext(), notShared);
+    press(preview, "Cancel");
+    assert.deepEqual(await getContext(), notShared);
+
+    const pending = openPreview();
+    editorText = editorText.replace("selection", "different");
+    const beforeShare = Date.now();
+    press(pending, "Share once");
+    const afterShare = Date.now();
+    await plugin.testMcp();
+    const results = await Promise.all([getContext(), getContext()]);
+    const shared = results.find(item => item.available);
+    assert.ok(shared?.expires_at);
+    assert.deepEqual(shared, {
+      available: true, scope: "selection", path: lecture, text: "selection", line_start: 2, line_end: 2,
+      truncated: false, expires_at: shared.expires_at, related: [],
+    });
+    const expires = Date.parse(shared.expires_at);
+    assert.ok(expires >= beforeShare + 300_000 && expires <= afterShare + 300_000);
+    assert.deepEqual(results.filter(item => !item.available), [notShared]);
+
+    press(openPreview(), "Share once");
+    app.commandActions.get("revoke-context")!();
+    assert.deepEqual(await getContext(), notShared);
+
+    press(openPreview(), "Share once");
+    app.flushTimers();
+    assert.deepEqual(await getContext(), notShared);
+
+    const removed = await plugin.wiki.writePage("DEMO101", "Removed.md", "# Removed", [lecture]);
+    const retained = await plugin.wiki.writePage("DEMO101", "Retained.md", "# Retained", [lecture]);
+    const shareWithRelated = () => {
+      const relatedPreview = openPreview();
+      const toggle = relatedPreview.contentEl.descendants().find(item => item.options.attr?.type === "checkbox");
+      assert.ok(toggle);
+      assert.equal(toggle.selected, false);
+      toggle.click();
+      press(relatedPreview, "Share once");
+    };
+    editorText = "# Heading\nUnsaved selection\nRest of buffer";
+    shareWithRelated();
+    const withRelated = await getContext();
+    assert.deepEqual(withRelated, { ...shared, expires_at: withRelated.expires_at, related: [removed.path, retained.path] });
+
+    shareWithRelated();
+    assert.equal(app.files.delete(removed.path), true);
+    const afterRemoval = await getContext();
+    assert.deepEqual(afterRemoval, { ...withRelated, expires_at: afterRemoval.expires_at, related: [retained.path] });
+  } finally {
+    plugin.settings.mcpEnabled = false;
+    await plugin.restartServer();
     plugin.onunload();
   }
 });
